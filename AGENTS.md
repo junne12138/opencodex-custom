@@ -394,6 +394,8 @@ than nudged.
 
 ## Branch policy
 
+In the local `opencodex-custom` checkout, develop directly on the fork's maintained branch, `feat/pluggable-custom-quotas`. Start routine work on that branch without creating a task branch or a separate worktree. The policies below describe the upstream repository.
+
 - `dev` — the single development and integration branch, the repository default
   branch, and the target for every ordinary pull request. Preview and stable
   releases are built from eligible commits on this line, with versions stamped in
