@@ -931,13 +931,13 @@ credential file and response size, and never accepts inline secret header values
 environment variable or a local JSON credential file, then refer to them by name.
 
 This Compass example reads a dedicated local credential file without copying its cookie or project
-id into `config.json`:
+id into `config.json`. The `openai-responses` adapter serves Compass GPT models.
 
 ```json
 {
   "providers": {
     "compass": {
-      "adapter": "anthropic",
+      "adapter": "openai-responses",
       "baseUrl": "https://compass.llm.shopee.io/compass-api/v1",
       "quotaQuery": {
         "url": "https://compass.llm.shopee.io/api/v1/cqp/ccswitch/monthly_usage",
@@ -979,6 +979,17 @@ percentage stays capped at 100% and the quota remains visible. `resetAt` accepts
 
 After editing the provider config, run `ocx config validate` and then
 `ocx provider quota --refresh` to check the Compass row in the mapped result.
+
+If Compass serves Sol and Astra 6.2 but omits their exact IDs from `GET /models`, register them
+on the running proxy:
+
+```bash
+ocx models add compass gpt-6.2-sol --live
+ocx models add compass gpt-6.2-astra --live
+ocx models live --provider compass
+```
+
+Use `compass/gpt-6.2-sol` and `compass/gpt-6.2-astra` as the routed model IDs.
 
 **OpenCode Go quota.** The canonical `opencode-go` preset reads
 `GET https://opencode.ai/zen/go/v1/usage` with the configured key as a Bearer token and
