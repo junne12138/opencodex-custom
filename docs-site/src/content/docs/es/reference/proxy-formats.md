@@ -36,6 +36,16 @@ comportamiento. Las rutas nativas directas siguen siendo un ámbito separado. La
 
 Con `stream: true`, los destinos nativos Responses de un combo también rechazan una elección obligatoria o por nombre incumplida con `required_tool_contract_unsatisfied`. La elección del cliente sigue siendo vinculante aunque un destino filtre la herramienta o reduzca la elección saliente a `none`. Las sustituciones configuradas por imágenes alojadas solo satisfacen la elección original si se aplican a la solicitud realmente enviada, también después de revalidarla en cola. Una respuesta completa de solo texto retenida puede avanzar a otro destino elegible. Los eventos conocidos de razonamiento se retienen como máximo un segundo desde el primero; los siguientes no amplían el plazo. Al vencer, se libera el flujo y se fija el destino, conservando cualquier lectura pendiente del proveedor. El texto, los eventos de herramientas, la salida opaca o desconocida y los límites del búfer también fijan el destino. Los selectores de namespace y los ecos de llamadas comparten la restauración autorizada de alias. Después de ese límite, la ausencia de llamadas produce `response.failed` sin solicitar otro destino; la salida y el uso ya entregados se conservan. La evidencia de ejecución alojada también impide la repetición aunque la instantánea final la omita. Auto/none, los resultados incompletos y los contratos desconocidos conservan sus reglas.
 
+Si un evento `response.completed` o su respuesta anidada comunica un fallo en `error` o `last_error`,
+el combo conserva ese destino. Los clientes de streaming reciben el evento terminal del proveedor.
+Los clientes que esperan una respuesta completa reciben un error JSON con el estado HTTP
+correspondiente. OpenCodex registra el fallo y el uso declarado sin guardar la respuesta para
+reutilizarla mediante `previous_response_id`.
+
+El texto de rechazo por sí solo conserva el estado completado. OpenCodex enmascara las credenciales
+del proveedor en cada campo de rechazo al recibirlo, incluidas las partes de rechazo de los mensajes.
+La salida normal y los argumentos de las herramientas conservan su contenido original.
+
 <a id="required-tools-on-translated-chat-routes"></a>
 
 ## Herramientas obligatorias en rutas Chat traducidas
@@ -144,10 +154,12 @@ Por separado, en cada cable de entrada, una llamada con espacio de nombres `defa
 | Anthropic Messages | `POST /v1/messages` | Anthropic `message` JSON | Anthropic Messages SSE |
 | Anthropic recuento de tokens | `POST /v1/messages/count_tokens` | `{ "input_tokens": number }` | No se requiere |
 | Descubrimiento del modelo | `GET /v1/models` | Catálogo o instantánea de escritorio explícita | No se requiere |
-| Transcripción de archivos | `POST /v1/audio/transcriptions` | `{ "text": string }` o texto sin formato | No se admite en este punto final de archivo |
+| Transcripción de archivos | `POST /v1/audio/transcriptions` | `{ "text": string, "languages"?: [...] }` o texto sin formato | No se admite en este punto final de archivo |
 | Dictado de streaming | `WS /v1/audio/transcriptions/stream` | No se requiere | Dictado de escritorio JSON eventos |
 | Voz y tiempo real | `POST /v1/live`, `POST /v1/realtime/calls` | Respuesta retransmitida de creación de llamadas | Una banda lateral separada WebSocket retransmite tramas en ambas direcciones |
 | Responses compactación | `POST /v1/responses/compact` | Historial de reemplazo JSON | No se requiere |
+| API de Gemini | `POST /v1beta/models/{model}:generateContent` | JSON de respuesta Gemini | SSE de `:streamGenerateContent` con `alt=sse`, si no un único array JSON |
+| Interacciones de Gemini | `POST /v1beta/interactions` | JSON `interaction` | Eventos SSE de Interactions |
 
 <a id="file-transcription"></a>
 
@@ -167,9 +179,11 @@ curl "$OPENCODEX_BASE_URL/audio/transcriptions" \
   -F 'language=ko'
 ```
 
-Configure `OPENCODEX_BASE_URL` en su URL de proxy que termina en `/v1`. Los campos opcionales son `prompt`, `language`, y `response_format` ( `json`, el valor predeterminado, o `text` ). El resultado JSON contiene `text` solamente. Los archivos no deben estar vacíos y no deben tener más de 25.000.000 bytes; los cuerpos de varias partes están limitados a 32 MiB y los campos de texto a 16 KiB. El límite del cuerpo del oyente configurado puede imponer un techo más pequeño. Los campos duplicados o sin soporte, incluyendo `stream`, son rechazados. Este punto final no promete marcas de tiempo, diarización, subtítulos o metadatos de uso de tokens.
+Configure `OPENCODEX_BASE_URL` en su URL de proxy que termina en `/v1`. Los campos opcionales son `prompt`, `language`, y `response_format` ( `json`, el valor predeterminado, o `text` ). El resultado JSON contiene `text`, más `languages` (una matriz de `{ "code": string }`) cuando el servicio ascendente informa los idiomas detectados. Los archivos no deben estar vacíos y no deben tener más de 25.000.000 bytes; los cuerpos de varias partes están limitados a 32 MiB y los campos de texto a 16 KiB. El límite del cuerpo del oyente configurado puede imponer un techo más pequeño. Los campos escalares duplicados y los campos sin soporte, incluyendo `stream`, son rechazados. Este punto final no promete marcas de tiempo, diarización, subtítulos o metadatos de uso de tokens.
 
-La ruta de suscripción ChatGPT usa `gpt-4o-transcribe` como identificador de compatibilidad y no envía un nombre de modelo al punto final de transcripción privado. No es evidencia del modelo interno del backend. Un proveedor de claves OpenAI API habilitado también admite `gpt-4o-mini-transcribe` y `whisper-1`; cuando se selecciona un proveedor ChatGPT, un fallo de autenticación no cambia silenciosamente a ese proveedor pagado. El modo Direct utiliza la cuenta principal almacenada según las reglas de admisión de perfil existentes; El modo Pool utiliza la cuenta almacenada seleccionada. Las credenciales faltantes, caducadas o que se agotan devuelven un error. La cancelación detiene la solicitud de salida y el contenido de audio no está escrito para solicitar el historial.
+Con un proveedor de claves OpenAI API, `model=gpt-transcribe` acepta campos repetidos `keywords[]` y `languages[]` (hasta 100 entradas cada uno) en lugar de `language`; ese modelo rechaza el campo singular y los demás modelos rechazan los campos de lista. Una carga cuyo nombre de archivo no tiene extensión se nombra y tipifica según su firma de audio (WAV, MP3, M4A, Ogg, WebM o FLAC) antes de enviarse; cualquier otra conserva el nombre `.webm`.
+
+La ruta de suscripción ChatGPT usa `gpt-4o-transcribe` como identificador de compatibilidad y no envía un nombre de modelo al punto final de transcripción privado. No es evidencia del modelo interno del backend. Un proveedor de claves OpenAI API habilitado también admite `gpt-transcribe`, `gpt-4o-mini-transcribe` y `whisper-1`; cuando se selecciona un proveedor ChatGPT, un fallo de autenticación no cambia silenciosamente a ese proveedor pagado. El modo Direct utiliza la cuenta principal almacenada según las reglas de admisión de perfil existentes; El modo Pool utiliza la cuenta almacenada seleccionada. Las credenciales faltantes, caducadas o que se agotan devuelven un error. La cancelación detiene la solicitud de salida y el contenido de audio no está escrito para solicitar el historial.
 
 <a id="streaming-dictation"></a>
 
@@ -222,6 +236,8 @@ Use 1-128 letras ASCII, dígitos, `.`, `_`, `:` o `-`, comenzando con una letra 
 
 Utilice marcadores distintos para conversaciones distintas. Esto preserva la continuidad de la conversación para los consumidores intermedios, pero no garantiza un éxito de caché ascendente o ahorros medidos. WebSocket marcos, compactos, y count_tokens no utilizan esta promoción.
 
+Un cliente de Responses que no envíe ninguna cabecera de sesión ni `x-session-id` puede identificar la conversación mediante `prompt_cache_key` en el cuerpo. En `POST /v1/responses`, tanto por HTTP como en tramas WebSocket, opencodex utiliza esa clave como `session_id` con las mismas reglas de caracteres y el mismo alcance de loopback y principal que un `x-session-id` promovido, para que los modelos respaldados por ChatGPT puedan reutilizar el prefijo de prompt ya almacenado en caché. Cualquier cabecera de sesión o `x-session-id` enviada por el cliente tiene prioridad; las solicitudes de Chat Completions y Messages conservan sus propias reglas de identidad.
+
 En el despacho canónico de Responses respaldado por ChatGPT, un `session_id` explícito no vacío gana. De lo contrario, el primer alias no vacío entre `session-id`, luego `thread-id`, suministra `session_id` si su valor es seguro; un alias ganador no válido suprime la identidad más débil. Los valores de cabecera vacíos se eliminan antes de este paso en cada ruta (selección de cabecera de autenticación Responses y los puentes Claude Messages y Chat Completions), por lo que una cabecera vacía cuenta como ausente: una `session-id` vacía permite una victoria `thread-id` válida. La sesión derivada de metadatos Claude solo se aplica cuando no queda ninguna cabecera canónica no vacía o alias. Los alias mantienen sus nombres originales en el cable; sus valores de llamada sin procesar validados se reenvían como un `session_id` explícito, sin el alcance principal utilizado para el `x-session-id` promocionado. Esta conversión de salida no cambia la afinidad de entrada. Los destinos personalizados y los de clave API no cambian, y no se inventa ninguna identidad para las solicitudes sin un marcador de conversación.
 
 Para clientes de terceros, mantenga un marcador de propiedad de la persona que llama por conversación, incluidas las solicitudes repetidas de `curl`. Un prefijo de sistema/herramientas compartido `prompt_cache_key` o idéntico es una cohorte de caché, no prueba de que dos solicitudes pertenezcan a una conversación. Las solicitudes sin un marcador de conversación no reciben una sesión estable inventada. OpenCodex tampoco se hace pasar por Codex sintetizando un `originator`; un originador suministrado por la persona que llama conserva sus reglas de reenvío normales. La continuidad del encabezado no establece un éxito de caché: compare los tokens de entrada en caché informados del flujo ascendente para sus propias solicitudes de prefijo repetido. Un recuento de escritura en caché omitido no es evidencia de no escritura.
@@ -257,7 +273,7 @@ Con `stream: false` o no `stream`, los mismos eventos del adaptador se recopilan
 
 Cuando un proveedor filtra o trunca una respuesta, una llamada de herramienta inconclusa permanece `incomplete` tanto en JSON como en SSE. La salida parcial se conserva, y el puente no emite un evento de finalización de argumento para esa llamada abierta. Las llamadas ya completadas mantienen su estado. Esto preserva el resultado del proveedor.
 
-En el cable de transmisión de Responses, una parada explícita de filtro de contenido no reproducible de Anthropic (`refusal` / `content_filter`) o Kiro (`CONTENT_FILTERED` / `GUARDRAIL_INTERVENED`) termina con `response.failed`, `error.code: "invalid_prompt"` y `retryable: false`. Esto evita que los clientes que reintentan flujos incompletos vuelvan a enviar el contexto rechazado. Se conservan el uso y la salida parcial. Los sidecars de búsqueda e imagen web se detienen sin ejecutar llamadas de esa iteración rechazada o preguntar al modelo nuevamente, en cada cable entrante.
+En el cable de transmisión de Responses, una parada explícita de filtro de contenido no reintentable de Anthropic (`refusal` / `content_filter`), Kiro (`CONTENT_FILTERED` / `GUARDRAIL_INTERVENED`) o Antigravity ACP (`refusal`) termina con `response.failed`, `error.code: "invalid_prompt"` y `retryable: false`. Esto evita que los clientes que reintentan flujos incompletos vuelvan a enviar el contexto rechazado. Se conservan el uso y la salida parcial. Los sidecars de búsqueda e imagen web se detienen sin ejecutar llamadas de esa iteración rechazada o preguntar al modelo nuevamente, en cada cable entrante.
 
 Responses JSON almacenado temporalmente retiene `status: "incomplete"`; Chat Completions retiene `finish_reason: "content_filter"`, y Messages retiene `stop_reason: "refusal"`. Un filtro de contenido sin un veredicto explícito no reintentable, límites de token, puestos y EOF mantienen su comportamiento incompleto existente.
 
@@ -268,6 +284,8 @@ En la implementación pendiente de `dev` para #4112, un final aguas arriba HTTP 
 Para el paso a través de HTTP / SSE nativo, una cancelación de cliente sin un terminal ascendente observado se registra como `499` con `closeReason: "client_cancel"` y no penaliza el grupo de cuentas. Esto se aplica tanto a la inspección de salida como al relé ansioso, incluido el tráfico de reescritura Windows, incluso cuando la lectura aguas arriba se rechaza antes de que se ejecute el gancho de cancelación del cuerpo de respuesta. Un terminal capturado durante el drenaje de desconexión posterior limitado conserva su resultado real.
 
 Si falla la reescritura de paso a través nativa, incluso cuando excede el presupuesto de la memoria intermedia de traducción, el relé informa del fallo sin esperar a que finalice la inspección ascendente. Cancela el trabajo ascendente y emite `response.failed` seguido de `data: [DONE]`; un desbordamiento de presupuesto utiliza el código de error `translation_buffer_limit`.
+
+Al filtrar resultados de herramientas repetidos, Cursor, xAI Responses y Qoder retienen las líneas que podrían ser sobres de herramientas repetidos hasta distinguirlas de la prosa. Una línea sin resolver tiene un límite de 65.536 unidades de código UTF-16, incluidos los espacios en blanco finales. Superar este límite termina el turno sin publicar el texto retenido ni una finalización correcta. Cursor y xAI informan de `translation_buffer_limit`; Qoder utiliza su rechazo existente no reintentable `vendor_scaffold_detected`. La prosa ordinaria y los ejemplos en bloques de código cerrados que no superan el límite se conservan.
 
 Responses SSE acepta terminaciones de líneas CR, LF y CRLF, incluidas las terminaciones mixtas y la división de CRLF en trozos de red. La validación de herramientas, la traducción de chat, la inspección de terminales y la proyección WebSocket utilizan los mismos límites de eventos. Una terminación solo CR no espera a que se cierre la conexión ascendente.
 
@@ -307,6 +325,8 @@ Cada objeto de uso del terminal Responses incluye ambos objetos de detalle, incl
 ```
 
 Cuando esté disponible, `input_tokens_details` También puede incluir `cache_write_tokens`. El siempre presente Los objetos de detalle son una garantía de compatibilidad para clientes Responses estrictos; cero puede significar "no" No necesariamente "el proveedor no realizó tal trabajo".
+
+Cuando el guardián de continuación del terminal vuelve a preguntar dentro de un turno, una respuesta correcta que informa el uso muestra el uso del último tramo de esa nueva pregunta. En Chat Completions esto incluye `prompt_tokens`, que refleja el contexto enviado en el último tramo. Una nueva pregunta de Chat con búsqueda alojada sigue la misma regla. Cuando un reintento por respuesta vacía vuelve a preguntar, el uso informado también incluye el intento vacío descartado. Una respuesta que termina incompleta o fallida muestra el uso sumado de todos los tramos, al igual que un último tramo que no informa uso propio. Una respuesta incompleta incluye la que se detiene en el límite de tokens de salida. El registro de solicitudes incluye una sola vez el uso informado de cada tramo, y el presupuesto de envíos cuenta cada tramo. El libro de gasto liquida el envío de cada tramo con el uso que ese tramo informó. Un envío que no informó uso queda sin resolver con su reserva. Si la recuperación OAuth cambia de cuenta, cada intento registra el uso informado por su propia cuenta. Si un tramo no informa uso, el total de créditos del proveedor de ese intento se marca como incompleto. Un reintento del proveedor enviado mientras todavía se lee una respuesta, como el reintento de finalización de Kiro, se liquida con el uso que informó su propia respuesta, y el primer envío conserva su propia lectura. Un reintento cuya respuesta no informa uso de tokens propio queda sin resolver con su reserva, aunque el cliente y el registro de solicitudes muestren una estimación local para él. Un turno de Chat Completions en streaming que falla termina con un fragmento de error en lugar de un fragmento final. Si el cliente estableció `stream_options.include_usage`, justo antes de ese fragmento de error llega un fragmento con `choices` vacío que lleva el uso del turno fallido. El cuerpo de error de Chat sin streaming no tiene campo de uso.
 
 Para Anthropic aguas arriba, un `usage.output_tokens_details.thinking_tokens` reportado se conserva como Responses `output_tokens_details.reasoning_tokens` y Chat `completion_tokens_details.reasoning_tokens`, para JSON y respuestas de transmisión. Ya está incluido en el total del token de salida, no se agrega nuevamente; los detalles faltantes o no válidos no se estiman a partir del texto de pensamiento visible. Véase [Contrato de uso de Anthropic](https://platform.claude.com/docs/en/build-with-claude/thinking-steering-and-cost).
 
@@ -451,9 +471,24 @@ Sin `format=desktop-config`, los contratos de catálogo ordinarios son:
 
 La combinación de este formato con `ids=cli` o cualquier `client_version` devuelve HTTP 400. Sin el selector de formato, los contratos ordinarios anteriores permanecen sin cambios. Cuando Claude está deshabilitado, la instantánea es `{ "version": 1, "models": [] }`; Connected Desktop apply trata esto como no disponible y no escribe un perfil de reemplazo. Los antiguos hubs que devuelven un catálogo ordinario en lugar de la versión 1 no son compatibles; el cliente no recurre a los ID generados localmente.
 
+Si una operación de descubrimiento más reciente sustituye a la actual, el concentrador devuelve HTTP 503 con el código de error `desktop_snapshot_busy` y la cabecera `Retry-After: 1`. Al aplicar la configuración desde un cliente conectado, se conserva intacto el perfil de Claude Desktop existente.
+
 La instantánea sigue siendo un contrato de lista de modelos de solo lectura; no es una rotación de claves ni una carga de perfil API. La migración, recuperación y desconexión de claves de escritorio conectadas funcionan a través del ciclo de vida del cliente existente. La rotación conserva las entradas y selecciones del modelo; CLI `rotation` distingue `committed` de `rolled_back`. Desconectar restaura la configuración propia o informa de una reserva estándar heredada conocida, preservando los campos de usuario y selecciones válidas posteriores. Los conflictos o la recuperación incompleta impiden una reclamación de finalización. Reinicie el escritorio para cargar los cambios de disco; la desconexión no revoca automáticamente la clave de concentrador. Véase [Claude Desktop ciclo de vida](/es/guides/claude-code/). La repetición de pensamiento y el trabajo de caché rápida permanecen separados en [#3719](https://github.com/lidge-jun/opencodex/issues/3719).
 
 <a id="post-v1live-and-realtime-sideband"></a>
+
+## API de Gemini: `/v1beta/models` y `/v1beta/interactions`
+
+El interruptor **API de Gemini** del panel controla el acceso a estas rutas. Mientras la API
+está habilitada, los ejemplos de uso muestran una solicitud `generateContent` que se puede copiar.
+
+Los clientes de Gemini, como el SDK google-genai con una URL base personalizada, la CLI `agy` o un cliente que lee `GOOGLE_GEMINI_BASE_URL`, pueden usar las rutas de proveedor configuradas con la forma REST de Google. El proxy normalmente traduce la generación a su ruta de Chat Completions, que admite cualquier proveedor. La generación elegible con Antigravity puede usar la [ruta nativa](#gemini-nativo-con-antigravity) si está habilitada. Autentíquese con una clave API del proxy en `x-goog-api-key` o en el parámetro de consulta `?key=`; la clave se quita de la URL y de las cabeceras antes de registrar o reenviar la solicitud. Los errores usan la forma de Google `{ "error": { "code", "message", "status" } }`.
+
+- `GET /v1beta/models` lista `models/<provider>/<model>` para las rutas que la clave puede usar, y `GET /v1beta/models/{model}` devuelve una. Un modelo incluye `inputTokenLimit` y `outputTokenLimit` cuando se conocen. Para `inputTokenLimit`, tienen prioridad los límites de entrada y de ventana de contexto configurados en el proveedor, seguidos de `customModels[].contextWindow` del modelo correspondiente y de los metadatos generados.
+- `:generateContent` y `:streamGenerateContent`, bajo `/v1beta/models/` o `/v1/models/`, traducen `contents`, `systemInstruction`, imágenes en línea, declaraciones y llamadas de funciones, y `generationConfig`. Las firmas de pensamiento de las partes `functionCall` viajan en ambos sentidos. Con `alt=sse` el flujo es SSE; sin él la respuesta es un único array JSON, como lo envía la API REST de Google. Las herramientas alojadas de Gemini se ignoran. Un `candidateCount` distinto de 1, datos en línea que no son imágenes y partes de archivo se rechazan con 400.
+- `:countTokens` devuelve `{ "totalTokens": n }` a partir de una estimación local y no envía nada al proveedor. `:embedContent` y `:batchEmbedContents` responden 501.
+- `POST /v1beta/interactions`, o `POST /v1/interactions`, crea una interacción a partir de `input` (texto, imágenes base64 o pasos que incluyen `function_call` y `function_result`), `system_instruction`, herramientas `function`, `generation_config` y un `response_format` de texto. Un flujo usa los eventos de Interactions `interaction.created`, `step.start`, `step.delta`, `step.stop` e `interaction.completed`. Un turno que termina en llamadas de funciones tiene el estado `requires_action`. Los campos que el proxy no puede respetar se rechazan con 400: `agent`, `background: true`, `webhook_config`, `environment`, `agent_config`, `safety_settings`, herramientas alojadas, contenido de entrada que no sea texto ni imagen, y salida que no sea texto. El proveedor seleccionado aplica su propia política de seguridad.
+- `previous_interaction_id` continúa una interacción guardada. El proxy guarda las interacciones solo en memoria, como máximo 24 horas desde la última escritura, y solo la clave que creó una puede leerla, continuarla o borrarla; los llamantes de loopback sin clave comparten un único propietario. La retención no está garantizada: cada clave guarda como máximo 200 interacciones y 16 MiB, el proxy guarda como máximo 1.000 y 64 MiB en total, y el presupuesto de memoria del proxy puede eliminarlas antes. Cuando el almacén está lleno, una clave que no tiene nada propio que desalojar recibe su respuesta sin que la interacción se guarde, y lo mismo ocurre con una interacción mayor que 8 MiB o que el límite de cuerpo de entrada configurado, el que sea menor. Una respuesta no transmitida en flujo indica si se guardó en `x-opencodex-interaction-stored: true|false`. Un reinicio las olvida todas, y un id que falta o caducó responde 404, así que el cliente debe conservar su historial para reenviarlo. Una solicitud con `store: false` no se guarda. `GET /v1beta/interactions/{id}` devuelve una interacción guardada, `DELETE` la elimina y `POST /v1beta/interactions/{id}/cancel` responde 400 porque nada se ejecuta en segundo plano. Ambos alias de Interactions devuelven `Cache-Control: no-store`.
 
 ## `POST /v1/live` y banda lateral en tiempo real
 
@@ -461,7 +496,7 @@ La instantánea sigue siendo un contrato de lista de modelos de solo lectura; no
 
 ### Claves API externas
 
-Los clientes externos usan una clave OpenCodex en cualquier encabezado de credencial de audio compatible, o el par de subprotocolos del navegador descrito anteriormente. Independiente `WS /v1/live?model=gpt-live-1-codex` utiliza el protocolo Frameless; un modelo omitido por defecto a ese identificador y `gpt-live-1` es su alias proxy. Esta no es una afirmación de que cada clave pública OpenAI Realtime SDK o API sea compatible con GPT-Live.
+Los clientes externos usan una clave OpenCodex en cualquier encabezado de credencial de audio compatible, o el par de subprotocolos del navegador descrito anteriormente. Independiente `WS /v1/live?model=gpt-live-1.1-codex` utiliza el protocolo Frameless. Un modelo omitido usa por defecto ese identificador, el modelo GPT-Live actual de Codex; `gpt-live-1` y `gpt-live-1.1` son alias proxy de `gpt-live-1-codex` y `gpt-live-1.1-codex`, y los mismos alias se aplican a una sesión de creación de llamada. Una clave limitada a un modelo en vivo se evalúa con el nombre resuelto y debe nombrar su modelo: una sesión sin modelo, `/v1/realtime/calls` sin sesión y un socket Realtime sin `model=` se rechazan para ella. Cuando `POST /v1/live` no lleva sesión, OpenCodex escribe una con ese modelo predeterminado y la voz predeterminada del destino: `cove` para una cuenta ChatGPT y `marin` para una clave OpenAI API. Una sesión que usted envía conserva sus propios campos; solo se resuelve un alias de modelo en ella. Esta no es una afirmación de que cada clave pública OpenAI Realtime SDK o API sea compatible con GPT-Live.
 
 Para una nueva conexión independiente, envíe la inicialización compatible con la fuente a continuación después de que se abra el socket y espere a `session.started` con un `session.id` no vacío. Un evento de sesión actualizada con la misma forma también es aceptado por el cliente nativo.
 
@@ -476,6 +511,16 @@ Para WebRTC, publique una oferta de SDP a `/v1/live` como multiparte `sdp` y opc
 Los enlaces de llamadas duran 30 minutos, están limitados a 1024 entradas por servidor y finalizan en el reinicio del servidor. Los tiempos de vida del socket están limitados de forma independiente; los medios viajan directamente sobre WebRTC y no están representados. El proxy nunca ejecuta solicitudes de delegación. La disponibilidad de la cuenta OpenAI se establece por la respuesta ascendente real, no por la presencia de un nombre de modelo en el panel de control.
 
 <a id="native-codex-compatibility"></a>
+
+### Sesiones GPT-Live
+
+OpenCodex también retransmite la API pública de sesiones GPT-Live de OpenAI para claves externas, solo a través de un proveedor de claves OpenAI API habilitado. Nunca se usa una cuenta ChatGPT para ello, y una solicitud sin ese proveedor recibe 400.
+
+- `POST /v1/live/sessions` acepta JSON `{ "session": { "model": ... }, "transport": { "type": "webrtc", "sdp": ... } }` (como máximo 1 MiB) y responde como la API, `201 { "session": { "id" }, "transport": { "type", "sdp" } }`. `session.model` es obligatorio y una clave limitada a modelos se evalúa con él. El transporte SIP se rechaza.
+- El `session.id` devuelto es un alias de OpenCodex vinculado a la clave que lo creó. Solo esa clave puede abrir `WS /v1/live/sessions/{id}/attach`, que llega a la conexión de control del servidor de la sesión.
+- `WS /v1/live/sessions` abre una sesión cuyo modelo llega después en `session.start`, por lo que una clave limitada a una lista de modelos no puede abrirla.
+
+`OpenAI-Safety-Identifier` se reenvía cuando el cliente lo envía. OpenCodex no transporta los medios WebRTC; el cliente se conecta a OpenAI con la respuesta SDP devuelta.
 
 ### Compatibilidad nativa con Codex
 
@@ -601,8 +646,16 @@ La historia también se maneja, y de manera diferente, porque perder un mensaje 
 
 Un elemento de razonamiento repetido lleva `encrypted_content` que solo el proveedor y la credencial que lo produjo pueden leer. Cuando opencodex sabe que la conversación fue atendida por última vez por un proveedor diferente, elimina esa mancha antes de enviarla y guarda el resumen del artículo. Si ese proveedor también usó un punto final o una credencial diferente, el identificador `rs_…` del elemento también se elimina, porque nombra un elemento que el nuevo destino no puede buscar. Cuando no puede saber, por ejemplo después de un reinicio proxy, el nuevo destino rechaza el blob en su lugar: OpenAI y Azure OpenAI responden `400 invalid_encrypted_content`. opencodex luego reenvía la solicitud una vez sin el estado de razonamiento del proveedor anterior. El blob se va, y también lo hace el id `rs_…` del elemento de razonamiento, porque ese id nombra un elemento que el proveedor anterior almacenó y el nuevo destino respondería `Item with id 'rs_…' not found`.
 
-Esta recuperación se aplica a todos los adaptadores que hablan el cable Responses, así `openai-responses` y
-`azure-openai` Comportarse de la misma manera. Después de una recuperación exitosa, los giros posteriores de esa conversación en el mismo destino, deje caer el estado extranjero antes del primer envío para los próximos cinco minutos, sin otro viaje rechazado. El reenvío cuenta con el presupuesto de envío normal de la solicitud. Un ordinario 400 y un 429 nunca se vuelven a intentar de esta manera, y tampoco lo es un 5xx, con una estrecha. excepción: un 502 cuyo cuerpo es la herramienta encriptada exacta descifra el rechazo, enviado para una solicitud que lleva la salida de la herramienta cifrada, obtiene el mismo reenvío único. Un segundo rechazo llega a cliente sin cambios. Si eso sucede, inicie una nueva conversación en el proveedor de destino.
+Esta recuperación se aplica a todos los adaptadores que usan el protocolo Responses,
+incluidos `openai-responses` y `azure-openai`. Si la recuperación funciona, durante los
+siguientes cinco minutos el proxy elimina el estado del proveedor anterior antes del
+primer envío de cada turno de esa conversación al mismo destino. Así evita otro rechazo.
+El reenvío cuenta dentro del límite habitual de envíos de la solicitud. Las respuestas
+400 comunes, 429 y 5xx no se reintentan de esta manera, salvo un caso: si una solicitud
+lleva una salida de herramienta cifrada y recibe un 502 cuyo cuerpo coincide exactamente
+con el rechazo de descifrado de esa salida, se hace el mismo reenvío único. Un segundo
+rechazo se entrega al cliente sin cambios. Si ocurre, inicia una nueva conversación en
+el proveedor de destino.
 
 <a id="malformed-tool-call-history"></a>
 
@@ -615,3 +668,57 @@ Las solicitudes enrutadas toleran los argumentos de función serializados mal fo
 Al traducir Chat Completions a Responses de OpenAI o al backend ChatGPT, las herramientas de función mantienen el valor no estricto de Chat: si se omite `strict`, se envía false; los booleanos explícitos se conservan. Las `functions` heredadas tampoco se vuelven estrictas. Los argumentos opcionales —incluidos los selectores alternativos de índice y coordenadas de `computer_use`— siguen siendo opcionales. No se reescribe el esquema ni cambian los predeterminados de Responses nativo, destinos Chat o proveedores Responses externos.
 
 Una entrada de compactación retenida de OpenCodex mal formada (`ocx2:`) devuelve HTTP 400 con `error.type: "invalid_request_error"` antes de enrutar, elegir cuenta, refrescar credenciales o enviar al proveedor. No provoca reintentos ni registra un fallo contra una cuenta Codex del pool.
+
+<a id="native-gemini-with-antigravity"></a>
+
+## Gemini nativo con Antigravity
+
+Habilita el proveedor canónico `google-antigravity`, inicia sesión con
+`ocx login google-antigravity` y añade esta opción a la configuración JSON de OpenCodex:
+
+```json
+{
+  "protocols": {
+    "rollout": {
+      "geminiNativeAntigravity": true
+    }
+  }
+}
+```
+
+La opción está desactivada por defecto. Usa la API compatible con Gemini en `/v1beta` y
+envía una clave de admisión de OpenCodex en `x-goog-api-key` o `?key=`. Un selector como
+`google-antigravity/gemini-3.8-flash` usa el transporte nativo para `generateContent` y
+`streamGenerateContent`. El proxy elige el modelo de Cloud Code Assist a partir de la ruta
+resuelta. Si está activada la conmutación de cuentas OAuth, puede elegir otra cuenta disponible
+según los modelos descubiertos para esa cuenta y la estrategia configurada. Si la cuenta
+seleccionada carece del modelo y no se permite usar otra cuenta, el proxy devuelve 403. El token
+y el proyecto siempre proceden de la misma cuenta. Las solicitudes de `/v1` y las de otros
+proveedores usan el puente de Chat.
+
+El proxy conserva el JSON de la solicitud y de las respuestas correctas, incluidos los
+campos desconocidos, los enteros grandes, los argumentos de funciones y las firmas de
+razonamiento. La transmisión usa SSE con `alt=sse` y una matriz JSON en los demás casos.
+El listado mediante `GET /v1beta/models` y la consulta de modelos conservan el catálogo permitido por la clave e
+incluyen los alias nativos que se enrutan al modelo de Antigravity correspondiente.
+
+La columna `~$` muestra el coste estimado según el precio de la API de Gemini y el uso
+informado. La tabla de intentos muestra el estado, la etiqueta opaca de la cuenta y el motivo
+del reintento de cada envío. Si un 401 del proveedor da lugar a una actualización de las
+credenciales y a un nuevo envío, el rechazo y el reintento aparecen como intentos separados.
+Si solo algunos intentos tienen un coste estimado, el registro muestra el subtotal conocido
+y cuántos intentos quedaron sin estimación.
+
+Si una respuesta del proveedor contiene credenciales de la cuenta vinculada, el proxy devuelve
+un error genérico de Gemini. Un `[DONE]` válido del proveedor o un error de Gemini pone fin a la transmisión.
+
+Envía JSON con codificación `identity`. El cuerpo de la solicitud, la respuesta almacenada
+en búfer y cada evento SSE tienen un límite de 16 MiB. Si `maxInboundBodyBytes` es menor,
+se aplica a la solicitud. La inactividad durante la carga tiene su propio tiempo de
+espera. El envío inicial y un reintento como máximo tras un 401 de la misma cuenta cuentan
+para el límite de envíos del flujo. Para los presupuestos de tokens del flujo raíz, la
+identidad y el grupo, cada envío reserva una estimación de la entrada y el valor solicitado
+de `maxOutputTokens` por candidato. Un presupuesto insuficiente devuelve 429 con
+`workflow_spend_exhausted`. Las solicitudes completadas se contabilizan con los recuentos
+de entrada y salida que informa Gemini. Un envío sin datos de uso finales conserva el
+importe de la reserva como consumo sin resolver.

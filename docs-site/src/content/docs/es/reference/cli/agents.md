@@ -826,7 +826,7 @@ ocx system settings --stream-mode eager-relay
 
 Otros booleanos del sistema aceptan `on`/`off`: `--show-codex-credits`, `--account-picker`, `--main-account-hard-lock`, `--ultra-fast-tier`, `--fast-rows` y `--reserve`. `--reserve` controla la compatibilidad con Luna Reserve con independencia de `--desktop-authless` y no concede ningún derecho del servidor. Escriben solo campos explícitos y pueden combinarse con las opciones del sistema existentes. Mostrar créditos es una preferencia de visualización, no una opción de crédito pagado; el sistema Ultra Fast está separado del proveedor Fast.
 
-Ultra Fast es una configuración opt-in, por defecto desactivado. Con `--ultra-fast-tier on`, el catálogo generado agrega la opción de velocidad ultrarrápida a `gpt-6-astra` y `gpt-6.1-sol` nativos (incluidas las filas vinculadas a la cuenta), por lo que el selector Codex lo ofrece junto a Fast. Ultrafast requiere un plan ChatGPT elegible; el catálogo no puede verificar eso, así que active la configuración solo si su plan lo incluye. Otros modelos y la velocidad predeterminada no se modifican.
+Ultra Fast es una configuración opt-in, por defecto desactivado. Con `--ultra-fast-tier on`, el catálogo generado agrega la opción de velocidad ultrarrápida a `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.2-astra` y `gpt-6.2-sol` nativos (incluidas las filas vinculadas a la cuenta), por lo que el selector Codex lo ofrece junto a Fast. Ultrafast requiere un plan ChatGPT elegible; el catálogo no puede verificar eso, así que active la configuración solo si su plan lo incluye. Otros modelos y la velocidad predeterminada no se modifican.
 
 Para los modelos enrutados, la convergencia de sincronización y catálogo retiene las entradas `ultrafast` suministradas por el operador de una fila enrutada existente en `service_tiers` y `additional_speed_tiers` junto con su capacidad Fast actual. Las declaraciones pertenecen a la pieza exacta del proveedor/modelo; no se copian a otros modelos. La configuración no crea declaraciones faltantes ni restaura modelos eliminados. Apagarlo elimina Ultra Fast de las filas enrutadas ordinarias y la opción nativa generada en la siguiente regeneración del catálogo.
 
@@ -925,7 +925,7 @@ de la CLI seleccionada. Nunca detiene sesiones de Codex existentes: si hay proce
 conoce su estado, rechaza la actualización.
 
 Windows admite prefijos compartidos con ACL verificadas y sin rutas con puntos de reanálisis.
-La observación incluye paquetes y shims ajenos, con límites de 4,096 entradas, 512 MiB en total
+La observación incluye paquetes y shims ajenos, con límites de 4096 entradas, 512 MiB en total
 y 384 MiB por archivo. Deben conservarse sus bytes e identidades. Los prefijos mayores o inseguros,
 ARM64, la reparación de shims, las aplicaciones nativas y otros gestores de instalación siguen sin
 admitirse. Si no se conoce la duración de los hijos o la limpieza de handles queda incompleta,

@@ -8,7 +8,7 @@
 Use these declarations to choose a task, then check its flags and authority before execution.
 Non-mutating probes may still contact providers, consume quota or refresh caches.
 
-Declared capabilities: 71.
+Declared capabilities: 72.
 
 ### `ocx agent subagents force`
 
@@ -202,6 +202,23 @@ Drives no management route.
 - macOS/Linux only. Default queue/read tools need no proxy/control socket; resume uses the explicitly configured existing Unix socket. Starts bounded stdio helpers only when a tool is called; existing sessions/send behavior stays unchanged.
 - Stored threads are not verified live sessions. queued is not processing; unknown is never replayed. --allow-reply-read exposes bounded same-turn final text, not exclusive reply ownership or goal completion. No daemon start, steer, automatic replies or registration. Resume preflight is separate opt-in through a same-home existing Unix server; managed requirements and unavailable profiles refuse. The checked native API cannot enforce unloaded-only resume atomically, so execution is blocked with resume_atomicity_unsupported; no thread/resume is sent.
 
+### `ocx message claude-sessions`
+
+Usage: `ocx message claude-sessions --claude <absolute-cli-path> [--json]`
+
+List local Claude Code session IDs and their reported activity.
+
+State-changing: no. JSON mode: `envelope`.
+
+Drives no management route.
+
+| Flag | Value | Meaning |
+|---|---|---|
+| `--claude` | string | Absolute path to a trusted Claude Code CLI with agents --json support. |
+| `--json` | boolean | Emit a versioned Claude Code session directory. |
+
+- macOS/Linux only. Invokes the selected local CLI once. Returns only UUID, interactive/background kind and busy/waiting/idle status. Does not test reachability or send a message.
+
 ### `ocx advisor`
 
 Inspect and configure the advisor sidecar (expert consultation for routed workers).
@@ -212,19 +229,28 @@ State-changing: yes. JSON mode: `payload`.
 |---|---|
 | GET | `/api/advisor/settings` |
 | GET | `/api/advisor/activity` |
+| POST | `/api/advisor/consult` |
 | PUT | `/api/advisor/settings` |
 
 | Flag | Value | Meaning |
 |---|---|---|
-| `--json` | boolean | Emit advisor settings as JSON. |
-| `--context-mode` | string | With set: context (default) or question-only; question-only pauses automatic consultations. |
+| `--json` | boolean | Emit advisor settings or consultation result as JSON. |
+| `--question` | string | With consult: focused question for the advisor model. |
+| `--context` | string | With consult: optional background summary or failing evidence. |
+| `--worker-model` | string | With consult: caller model label for activity attribution. |
+| `--task-id` | string | With consult: stable task id required when starting a new consultation under adaptive policy; not needed for polling. |
+| `--consultation-id` | string | With consult: poll an in-progress consultation. |
+| `--wait-ms` | number | With consult: bound each long-poll round trip (0-240000 ms). |
+| `--context-mode` | string | With set: context (default), full (expanded bounded caps and explicit-ID client session transcripts), or question-only. |
+| `--auto-mount-mcp` | string | With set: on or off (default) to auto-mount opencodex-advisor MCP for compatible active routes. |
+| `--mcp-clients` | string | With set: comma-separated client ids, auto (clear the explicit list; following active routes also requires --auto-mount-mcp on), or none. |
 
-- `status` (the default) reads the resolved settings; `on`/`off` toggle the sidecar; `consent` records or revokes context-sharing consent; `set` updates model, effort, policy, context mode, task limit, or timeout.
+- `status` (the default) reads the resolved settings; `consult` queries the advisor via `POST /api/advisor/consult` (supports `waitMs` + `202` `consultationId` polling); `mcp` serves `consult_advisor` over stdio MCP for external harnesses; `on`/`off` toggle the sidecar; `consent` records or revokes context-sharing consent; `set` updates model, effort, policy, context mode, task limit, MCP linkage, or timeout.
 - `on` does not grant consent. Without current consent it refuses and prints the disclosure. `on --ack-context-sharing` records consent v1 and enables. `consent --revoke` removes consent: consultations not yet dispatched are blocked, but it cannot cancel a dispatched consultation or retract task context already sent.
 - The advisor model may be any routable model string: a bare native model, an explicit `provider/model`, or an account-qualified native model.
 - `policy: preflight` makes OpenCodex attempt one automatic consultation per task with a stable conversation identity once the task shows orientation evidence (an assistant tool call or a tool result after the latest user message). Without a stable identity, each eligible request may trigger another consultation. `policy: manual` consults only when the worker calls the synthetic `advisor` tool. Neither path sends task context without current context-sharing consent.
 - `policy: adaptive` adds evidence-based failed-repair consultation after the same validation fails, a file edit completes, and validation fails again. Automatic calls require a stable conversation identity. `set --max-consultations <1-3>` caps adaptive task attempts, including manual calls, in a durable 24-hour budget. No semantic stuck detection is claimed.
-- `set --context-mode question-only` sends only a fixed instruction and a required, self-contained worker question (up to 2,000 retained characters plus a truncation notice). No task history, tools, worker identity or repair evidence is attached. Automatic preflight and adaptive repair calls are paused; manual calls, consent and existing limits still apply. `set --context-mode context` restores the default context-sharing behavior and selected policy.
+- `set --context-mode question-only` sends only a fixed instruction and a required, self-contained worker question (up to 2,000 retained characters plus a truncation notice). No task history, tools, worker identity or repair evidence is attached. Automatic preflight and adaptive repair calls are paused; manual calls, consent and existing limits still apply. `set --context-mode full` expands per-message/transcript caps (128k/512k chars) and strips harness `<system-reminder>` wrappers. `set --context-mode context` restores the default context-sharing behavior.
 - `activity` reads up to 100 recent consultation metadata records (trigger, status, models, requested and mapped effort, duration, reported tokens); no task or advice content is retained. Records are process-local and expire after 24 hours. Missing mapped effort means unreported, not successful application.
 
 ### `ocx message enable`
@@ -983,7 +1009,7 @@ State-changing: no. JSON mode: `payload`.
 
 ### `ocx combo set`
 
-Usage: `ocx combo set <id> [--targets <provider/model[:weight],...> | --targets-file <FILE|->] [--strategy <failover|round-robin|random|least-used|reset-window|jev>] [--sticky <1-100|->] [--cooldown-reprobe <on|off>] [--cooldown-reprobe-interval <ms>] [--effort <low|medium|high|xhigh|max|ultra|->] [--effort-mode <fallback|force|->] [--alias <name|->] [--native-alias [on|off]] [--allow-metered-targets <on|off>] [--display-name <label|->] [--description <text|->] [--decision-provider <provider|-> | --decision-model <route|->] [--decision-timeout <ms|->] [--decision-quota-signals <on|off|->] [--decision-quota-tiers <JSON|->] [--session-pin <duration|->] [--rename-from <id>] [--image-input <auto|disabled>] [--reasoning-effort-mode <strict|adaptive>] [--jev-effort-mode <decide|client>] [--json]`
+Usage: `ocx combo set <id> [--targets <provider/model[:weight],...> | --targets-file <FILE|->] [--strategy <failover|round-robin|random|least-used|reset-window|jev>] [--sticky <1-100|->] [--cooldown-reprobe <on|off>] [--cooldown-reprobe-interval <ms>] [--effort <low|medium|high|xhigh|max|ultra|->] [--effort-mode <fallback|force|->] [--alias <name|->] [--native-alias [on|off]] [--allow-metered-targets <on|off>] [--quota-only-fallback <on|off>] [--preserve-fallback-model <on|off>] [--display-name <label|->] [--description <text|->] [--decision-provider <provider|-> | --decision-model <route|->] [--decision-timeout <ms|->] [--decision-quota-signals <on|off|->] [--decision-quota-tiers <JSON|->] [--session-pin <duration|->] [--session-pin-effort <pinned|per-turn>] [--rename-from <id>] [--image-input <auto|disabled>] [--reasoning-effort-mode <strict|adaptive>] [--jev-effort-mode <decide|client>] [--json]`
 
 Create, update or rename a combo.
 
@@ -996,6 +1022,8 @@ State-changing: yes. JSON mode: `payload`.
 
 | Flag | Value | Meaning |
 |---|---|---|
+| `--quota-only-fallback` | string | on limits ordered fallback to confirmed quota or billing exhaustion. |
+| `--preserve-fallback-model` | string | on holds the resolved model ID across ordered fallback hops. |
 | `--allow-metered-targets` | string | on grants operator consent to metered targets only on a loopback-only proxy; off clears it. |
 | `--targets` | string | Ordered provider/model[:weight] list; required for creation. |
 | `--strategy` | string | Routing strategy. |
@@ -1013,6 +1041,7 @@ State-changing: yes. JSON mode: `payload`.
 | `--decision-quota-signals` | string | JEV advisory quota on/off; - clears. |
 | `--decision-quota-tiers` | string | Partial JSON thresholds; - clears. |
 | `--session-pin` | string | JEV session pin idle window 1m-24h (90s, 20m, 1h); - clears. |
+| `--session-pin-effort` | string | pinned reuses the pinned effort; per-turn asks JEV for the pinned target's effort each turn. |
 | `--rename-from` | string | Existing combo ID to rename. |
 | `--json` | boolean | Emit structured JSON. |
 | `--native-alias` | string | Bare legacy flag means on; explicit on/off preserves presence, including false. |

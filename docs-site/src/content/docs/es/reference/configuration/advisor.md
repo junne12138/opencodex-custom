@@ -5,9 +5,17 @@ description: "Consulta independiente a un modelo experto, con políticas manuale
 
 El asesor es un modelo experto independiente que revisa la tarea del modelo principal y devuelve recomendaciones. OpenCodex controla toda la consulta: el proxy incorpora una herramienta sintética `advisor` al turno, la ejecuta mediante el enrutamiento habitual y entrega las recomendaciones al modelo principal para que continúe. Este no delega, no crea subagentes ni maneja credenciales del proveedor para consultar al asesor.
 
-Es distinto de los [subagentes](/es/reference/configuration/agents/), que el modelo principal inicia mediante las herramientas de colaboración de Codex. El asesor es un sidecar del proxy que el cliente no ve como herramienta; también puede asesorar a un modelo que nunca cree subagentes.
+Es distinto de los [subagentes](/es/reference/configuration/agents/), que el modelo principal inicia mediante las herramientas de colaboración de Codex. Para agentes enrutados, el asesor es un sidecar del proxy que el cliente no ve como herramienta; también puede asesorar a un modelo que nunca cree subagentes.
 
 <a id="question-only-mode"></a>
+
+## Clientes externos y contexto completo
+
+`autoMountMcp` está desactivado por defecto. Actívalo con `ocx advisor set --auto-mount-mcp on` para seguir rutas compatibles, o elige clientes con `--mcp-clients <ids>`. `auto` borra la lista explícita y `none` no selecciona clientes. Los clientes externos pueden usar `consult_advisor` mediante `ocx advisor mcp`, o `ocx advisor consult --question "..."` y consultar el resultado con `ocx advisor consult --consultation-id <id>`. Se exige consentimiento vigente.
+
+`context` comparte contexto limitado; `question-only` envía solo la pregunta y pausa consultas automáticas; `full` amplía los límites y puede adjuntar una transcripción local coincidente si se indica una sesión, tarea o ruta permitida. El texto y los resultados de herramientas pueden enviarse al proveedor asesor; no se garantiza encontrar la transcripción.
+
+`timeoutMs` mide inactividad y los datos recibidos reinician el temporizador. El límite total es `max(4 × timeoutMs, 600000 ms)`; el valor predeterminado es 600000 ms y el máximo configurable es 1800000 ms.
 
 ## Modo de solo pregunta
 
@@ -43,9 +51,9 @@ En **Advisor**, bajo **Subagentes** en la barra lateral del dashboard, elige el 
 | `model?` | `string` | — | Modelo experto. Admite un modelo nativo sin prefijo (`gpt-6-astra`), un `provider/model` explícito (`anthropic/claude-sonnet-4-6`, `xai/grok-...`) o un modelo nativo de una cuenta concreta. El asesor y el modelo principal pueden usar proveedores distintos. |
 | `effort?` | `string` | `"max"` | Esfuerzo de razonamiento de la consulta (`low` a `ultra`). |
 | `policy?` | `"manual" \| "preflight" \| "adaptive"` | `"manual"` | Cuándo se consulta al asesor. |
-| `contextMode?` | `"context" \| "question-only"` | `"context"` | Intercambio de contexto. `question-only` exige una pregunta explícita del agente y suspende consultas automáticas. |
+| `contextMode?` | `"context" \| "full" \| "question-only"` | `"context"` | Intercambio de contexto. `question-only` exige una pregunta explícita del agente y suspende consultas automáticas. |
 | `maxConsultationsPerTask?` | `integer` | `3` | Límite de intentos por tarea adaptativa, de 1 a 3, incluidas las consultas manuales. |
-| `timeoutMs?` | `number` | `120000` | Plazo de la consulta mediante loopback. |
+| `timeoutMs?` | `number` | `600000` | Plazo de la consulta mediante loopback. |
 | `contextSharingConsent?` | `"v1"` | Ausente | Consentimiento del operador para enviar el contexto al proveedor del asesor. Solo `"v1"` es vigente. Un valor ausente, obsoleto o diferente impide enviar el contexto. |
 
 Puedes administrarlo en **Advisor** —la casilla para compartir contexto empieza desmarcada— o con `ocx advisor status`, `ocx advisor on --ack-context-sharing`, `ocx advisor consent`, `ocx advisor consent --revoke`, `ocx advisor off` y `ocx advisor set --model <model> --effort <effort> --policy <manual|preflight|adaptive>`. Si falta consentimiento, `ocx advisor on` sin `--ack-context-sharing` muestra la explicación y se detiene sin habilitar el intercambio entre proveedores. `ocx advisor set` no concede consentimiento.
@@ -105,6 +113,16 @@ OpenCodex no añade a ese prompt claves API de proveedores, encabezados de autor
 
 Una consulta manual devuelve un resultado para la llamada `advisor` realizada por el modelo principal. Es un objeto JSON: `advice` contiene el texto del asesor y `status` lo establece el entorno de ejecución.
 
+La consulta manual exige que el `tool_choice` de la solicitud permita `advisor`, tanto en solicitudes traducidas de Responses y Messages como en la búsqueda web. Una selección explícita o lista de herramientas permitidas debe apuntar a la función `advisor` en la raíz. El espacio de nombres reservado `functions` también se trata como raíz. Si el cliente no declara `advisor` en la raíz, el sidecar puede proporcionar la herramienta cuando se cumplen sus condiciones. Si existe una declaración de función coincidente, la selección con `functions` usa la herramienta del cliente. Forzar la búsqueda web alojada o seleccionar una herramienta personalizada o alojada del mismo nombre no autoriza la consulta manual. Una llamada prohibida se rechaza antes de la consulta, del reenvío al modelo principal o de la divulgación de su ID y sus argumentos.
+La selección original también rige las herramientas del cliente llamadas `advisor` en cualquier espacio de nombres. Una búsqueda alojada forzada excluye esas herramientas y las consultas manuales del proxy.
+
+Si una solicitud traducida de Messages selecciona explícitamente el `advisor` alojado por Anthropic, OpenCodex reenvía la declaración y la selección en las rutas compatibles. Un límite de gasto en tokens aplicable al destino o un encabezado de credenciales configurado por el operador, como `api-key`, descarta el destino antes de procesar las imágenes o enviar la solicitud al modelo. Un combo o perfil de enrutamiento puede probar otros candidatos compatibles. Si la selección es ambigua o ningún candidato puede atenderla, OpenCodex devuelve HTTP 400 antes de iniciar la transmisión. La selección explícita omite las consultas del proxy durante ese turno.
+
+Antes del envío al modelo, OpenCodex verifica que las reescrituras de los plugins conserven la credencial admitida sin añadir otro encabezado de credenciales. Si la comprobación falla, el destino queda descartado para una selección explícita del Advisor alojado. Un envío al modelo principal rechazado por esta comprobación no consume un cupo del presupuesto de envíos del flujo de trabajo, incluso en un reintento por finalización vacía.
+
+Si un límite de gasto o una comprobación de credenciales fallida excluyen al Advisor alojado opcional, su declaración, historial y encabezado beta se omiten durante todo el turno traducido, incluso cuando un candidato alternativo usa otra credencial.
+Los límites por identidad se aplican a la clave de API enviada a un gateway compatible con Anthropic, incluso con `authMode: "local"`.
+
 La consulta automática mantiene la instrucción fija de transporte en un mensaje de desarrollador y coloca el consejo JSON citado en un **mensaje consultivo de rol usuario** separado. El texto generado por el asesor nunca entra en mensajes de desarrollador o sistema, incluso cuando OpenAI Chat traduce las instrucciones de desarrollador al rol sistema. Anthropic puede transportar ese mensaje consultivo sin inventar una llamada a herramienta. El escape JSON impide alterar la estructura o falsificar campos; no garantiza aislamiento frente a inyección de instrucciones. Un protocolo dedicado a resultados de consulta podría distinguir mejor las recomendaciones del texto normal del usuario.
 
 Cada solicitud admite como máximo tres consultas, incluidos los intentos automáticos, y cuatro continuaciones del modelo principal controladas por el asesor. Al agotar las consultas se retira la herramienta `advisor`. Una llamada repetida recibe un último resultado de límite emparejado; si se vuelve a llamar, un error 502 `advisor_continuation_limit` termina la solicitud sin otra llamada oculta al modelo principal. Este límite se comparte con los reintentos por finalización vacía.
@@ -134,6 +152,6 @@ Un fallo del asesor permite que la tarea continúe. Si una consulta ya enviada f
 ## Limitaciones
 
 - Los turnos nativos OpenAI passthrough —modelos del pool ChatGPT— no reciben la herramienta sintética. El asesor cubre proveedores enrutados mediante traducción. La consulta `preflight` se aplica a los adaptadores de ejecución de turnos; la herramienta no.
-- Las solicitudes traducidas de `/v1/messages` (por ejemplo, Claude Code enrutado a un proveedor traducido) reciben la herramienta sintética y la consulta preflight igual que `/v1/responses` y `/v1/chat/completions`. Se aplican las mismas reglas de `policy` y consentimiento para compartir contexto, y los ajustes se leen de la configuración vigente. Por ello, revocar el consentimiento bloquea las consultas de solicitudes ya en curso que aún no se hayan enviado. No cancela una consulta ya enviada ni retira el contexto que ya salió del proxy.
+- Las solicitudes traducidas de `/v1/messages` (por ejemplo, Claude Code enrutado a un proveedor traducido) pueden usar la herramienta sintética si `tool_choice` lo permite y ejecutar la consulta preflight según la política configurada. La selección explícita del Asesor alojado omite ambas opciones según las reglas de [Autoridad](#authority). Se aplican las mismas reglas de `policy` y consentimiento para compartir contexto, y los ajustes se leen de la configuración vigente. Por ello, revocar el consentimiento bloquea las consultas de solicitudes ya en curso que aún no se hayan enviado. No cancela una consulta ya enviada ni retira el contexto que ya salió del proxy.
 - No hay detección semántica de bloqueo, revisión de finalización, escalada de niveles, varios asesores ni votación. La consulta adaptativa exige la evidencia estructurada de validación, edición y reintento descrita arriba.
 - El registro de deduplicación `preflight` pertenece al proceso. Tras reiniciar el proxy, una tarea en curso puede recibir un intento adicional.

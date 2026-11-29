@@ -243,7 +243,7 @@ describe("client restart controller", () => {
     await controller.settled();
     expect(calls).toEqual([
       `stop:${CLIENT_RESTART_DRAIN_MS}`,
-      "warn:[client] restart: the replacement did not start (not_ready); this runtime keeps serving",
+      "warn:[client] restart: the replacement did not start (not_ready); attempting recovery",
       "resume",
     ]);
     // The latch is released: a later restart is accepted afresh.
@@ -329,6 +329,22 @@ describe("client restart controller", () => {
     releaseLookup("desktop");
     await controller.settled();
     expect(recycled).toEqual([]);
+  });
+
+  test("a stop begun during an accepted recycle's supervisor lookup prevents the handoff", async () => {
+    let stopping = false, lookups = 0;
+    let release!: () => void, entered!: () => void;
+    const paused = new Promise<void>(resolve => { entered = resolve; });
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const { io, calls } = fakeIo({ stopping: () => stopping, connectionChanged: () => true,
+      supervisor: async () => { if (++lookups === 2) { entered(); await wait; } return null; },
+      recycle: async () => { calls.push("recycle"); },
+    });
+    const controller = createClientRestartController(io);
+    expect(await controller.request()).toEqual({ kind: "accepted", alreadyRestarting: false });
+    await paused; stopping = true; release();
+    await controller.settled();
+    expect(calls).toEqual([]);
   });
 
   // Final review: a manager that owns this process but cannot be proven to relaunch it must keep

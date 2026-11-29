@@ -130,7 +130,7 @@ export function createClientRestartController(io: ClientRestartIo): ClientRestar
     try {
       await io.spawnReplacement(acceptedAt + CLIENT_RESTART_READY_BY_MS);
     } catch (error) {
-      warn(`[client] restart: the replacement did not start (${failureCode(error)}); this runtime keeps serving`);
+      warn(`[client] restart: the replacement did not start (${failureCode(error)}); attempting recovery`);
       try {
         await io.resume();
       } catch (resumeError) {
@@ -161,6 +161,7 @@ export function createClientRestartController(io: ClientRestartIo): ClientRestar
         // The recheck is the last step before the recycle, after the (asynchronous) supervisor lookup.
         flight = sleep(200).then(async () => {
           const supervisor = await io.supervisor();
+          if (io.stopping?.()) return;
           if (restartRefusedByOwner(supervisor)) { warn("[client] restart: this runtime's owner could not be proven to relaunch it; it keeps serving"); return; }
           if (changed()) await recycle(supervisor);
         }).finally(() => { flight = null; });

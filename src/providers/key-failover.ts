@@ -17,6 +17,7 @@ export {
 import { affinitySelectionIsCurrent, commitProviderApiKeySelection, providerApiKeySelectionIsCurrent } from "./api-key-selection";
 import { currentCacheAffinityIdentity } from "./cache-affinity-identity";
 import { providerRequestPacingStatus, REQUEST_PACING_MAX_QUEUE_AGE_MS, RequestPacingQueueOverloadError } from "./request-pacing";
+import { isCanonicalOpenAiForwardProvider } from "./openai-tiers-destination";
 import { isCanonicalMistralChat } from "./mistral-transport";
 import type { ProviderApiKeySelection } from "../types/provider";
 import { routedProviderConfig } from "./routed-config";
@@ -34,7 +35,7 @@ import { ProviderApiKeyPausedError } from "./api-key-pause-state";
 import { cachedApiKeyQuota } from "./quota-key-accounts";
 import { isDisplayOnlyQuota } from "./quota-types";
 
-// ---- cooldown state (in-memory, same as codex/routing.ts) ----
+// ---- cooldown state (api-key-cooldowns.ts; a running server persists it until expiry) ----
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 const MAX_COOLDOWN_MS = 10 * 60_000; // cap at 10 min for api-key rotation
@@ -44,8 +45,8 @@ const MAX_COOLDOWN_MS = 10 * 60_000; // cap at 10 min for api-key rotation
  * ten-minute credential cap would hand a dead key back to rotation six times an hour. One hour
  * keeps it out of replacement and proactive selection while a funded sibling exists, and still
  * notices a top-up without a restart. When every key is held, requests keep using the active
- * key and return Anthropic's original refusal. The hold is in memory; dashboard key management
- * clears it.
+ * key and return Anthropic's original refusal. The hold survives a restart until it expires
+ * while the key is unchanged; dashboard key management clears it.
  */
 export const ANTHROPIC_BILLING_COOLDOWN_MS = 60 * 60_000;
 
@@ -103,19 +104,20 @@ function replayOnlyResponse(response: Response, chunks: readonly Uint8Array[]): 
  * before streaming the unread remainder. A rotation storm must not be gated on
  * reading N full error payloads. Any failure — no body, already consumed, slow,
  * malformed — returns undefined and leaves the `Retry-After` path in charge.
+ * `text` is the decoded prefix, so a caller can classify the refusal without a second read.
  */
 export async function readQuotaResetAt(
   response: Response,
   nowOrOptions: number | QuotaResetReadOptions = {},
-): Promise<{ at: number | undefined; response: Response }> {
-  if (!response.body) return { at: undefined, response };
+): Promise<{ at: number | undefined; response: Response; text: string }> {
+  if (!response.body) return { at: undefined, response, text: "" };
   const options = typeof nowOrOptions === "number" ? { now: nowOrOptions } : nowOrOptions;
   const now = options.now ?? Date.now();
   let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
     reader = response.body.getReader();
   } catch {
-    return { at: undefined, response };
+    return { at: undefined, response, text: "" };
   }
   const chunks: Uint8Array[] = [];
   let transferred = false;
@@ -191,14 +193,14 @@ export async function readQuotaResetAt(
       },
     });
     transferred = true;
-    return { at: parseQuotaResetAt(text, now), response: rebuiltResponse(response, rest) };
+    return { at: parseQuotaResetAt(text, now), response: rebuiltResponse(response, rest), text };
   } catch (error) {
     const clientAborted = options.signal?.aborted === true;
     void reader.cancel(error).catch(() => {}).finally(() => {
       try { reader.releaseLock(); } catch { /* already released */ }
     });
     if (clientAborted) throw options.signal!.reason ?? error;
-    return { at: undefined, response: replayOnlyResponse(response, chunks) };
+    return { at: undefined, response: replayOnlyResponse(response, chunks), text: "" };
   } finally {
     if (timer !== undefined) clearTimeout(timer);
     if (!transferred) {
@@ -749,30 +751,24 @@ export function rateLimitRetryPolicyFor(
   return null;
 }
 
-/**
- * Normalize a provider's `transientRetryOn5xx` policy, or return null when it is absent,
- * explicitly disabled, not key-auth, or not an adapter this policy governs.
- *
- * The adapter gate is part of the accepted scope, not incidental: it names the adapters whose
- * lanes actually read this policy, so no generic key-auth adapter can opt in by accident.
- * Auth mode follows the same fail-closed rule as `rateLimitRetryPolicyFor` —
- * explicit `key` or the documented omitted default, never OAuth, forward, local, or an
- * unknown value.
- */
-export function transientRetryPolicyFor(
-  provider: Pick<OcxProviderConfig, "transientRetryOn5xx" | "authMode" | "adapter">,
-): Required<TransientRetryPolicy> | null {
+/** Configured total sends for key-auth OpenAI adapters and explicitly opted-in ChatGPT subscriptions. */
+export function transientRetryPolicyFor(provider: OcxProviderConfig): Required<TransientRetryPolicy> | null {
   const policy = provider.transientRetryOn5xx;
-  if (!policy || policy.enabled === false) return null;
-  // Both adapters this policy governs. The first version covered chat only, which left a
-  // key-auth Responses provider unable to tune its ladder in either direction, because the
-  // Responses passthrough lane hard-coded TRANSIENT_RETRY_MAX_ATTEMPTS (#4893). Widening this
-  // gate is necessary and not sufficient: the lane also has to call this function, which it
-  // now does. Still an explicit list, so no generic key-auth adapter opts in by accident, and
-  // the auth check below keeps the ChatGPT forward pool out -- those providers are
-  // `authMode: "forward"` and keep the default ladder they have always had.
-  if (provider.adapter !== "openai-chat" && provider.adapter !== "openai-responses") return null;
-  if (provider.authMode !== undefined && provider.authMode !== "key") return null;
+  if (!policy || policy.enabled === false) {
+    return null;
+  }
+  // Keep the adapter allowlist aligned with the lanes that consume this policy.
+  // Responses passthrough and native compact read it alongside Chat Completions (#4893).
+  if (provider.adapter !== "openai-chat" && provider.adapter !== "openai-responses") {
+    return null;
+  }
+  // Like retryOn429, auth fails closed: explicit key or the documented omitted key default.
+  // The only exception is canonical ChatGPT forward auth with an explicit total. An empty
+  // block must not activate the hold or change the historical Pool allowance.
+  if (provider.authMode !== undefined && provider.authMode !== "key"
+    && (policy.attempts === undefined || !isCanonicalOpenAiForwardProvider(provider))) {
+    return null;
+  }
   return {
     enabled: policy.enabled ?? DEFAULT_TRANSIENT_RETRY.enabled,
     attempts: policy.attempts ?? DEFAULT_TRANSIENT_RETRY.attempts,
@@ -834,6 +830,7 @@ export function rateLimitRetryDelayMs(
 export function recordDistributedKeyFailure(
   config: OcxConfig, providerName: string, selection: ProviderApiKeySelection | undefined,
   status: 401 | 429 | "billing", now = Date.now(), retryAfter?: string | null, quotaResetAt?: number,
+  quotaExhausted = false,
 ): boolean {
   const provider = config.providers[providerName];
   if (!selection?.distributed || !provider || provider.authMode === "oauth" || provider.authMode === "forward") return false;
@@ -843,7 +840,7 @@ export function recordDistributedKeyFailure(
   const delay = status === "billing" ? ANTHROPIC_BILLING_COOLDOWN_MS : status === 401 ? MAX_COOLDOWN_MS : quotaResetAt !== undefined
     ? Math.max(1, quotaResetAt - now) : parseRetryAfterMs(retryAfter, now) ?? DEFAULT_COOLDOWN_MS;
   for (const entry of provider.apiKeyPool ?? []) if (entry.key === failed.key) {
-    setKeyCooldown(providerName, entry.id, now + delay);
+    setKeyCooldown(providerName, entry.id, now + delay, status === "billing" || quotaExhausted, entry.key);
   }
   sweepExpiredOnWrite(now);
   return true;
@@ -859,6 +856,8 @@ function rotateKeyAfterFailure(
   attemptedSelection?: ProviderApiKeySelection,
   quotaResetAt?: number,
   acceptsFreshProvider?: (provider: OcxProviderConfig) => boolean,
+  /** The refusal body proved the key's quota spent. A credit refusal (`billing`) always does. */
+  quotaExhausted = false,
 ): OcxProviderConfig | null {
   const provider = config.providers[providerName];
   if (!provider) return null;
@@ -866,7 +865,7 @@ function rotateKeyAfterFailure(
 
   if (attemptedSelection?.distributed) {
     if (acceptsFreshProvider && !acceptsFreshProvider(provider)) return null;
-    if (!recordDistributedKeyFailure(config, providerName, attemptedSelection, failureStatus, now, retryAfterHeader, quotaResetAt)) return null;
+    if (!recordDistributedKeyFailure(config, providerName, attemptedSelection, failureStatus, now, retryAfterHeader, quotaResetAt, quotaExhausted)) return null;
     if (!(provider.apiKeyPool ?? []).some(entry => !entry.disabled && !isKeyInCooldown(providerName, entry.id, now))) return null;
     return allocateDistributedKey(providerName, provider, now);
   }
@@ -941,7 +940,7 @@ function rotateKeyAfterFailure(
       : quotaResetAt !== undefined
         ? Math.max(quotaResetAt - now, 1)
         : parseRetryAfterMs(retryAfterHeader, now) ?? DEFAULT_COOLDOWN_MS;
-    setKeyCooldown(providerName, outcome.value.failedId, now + cooldownMs);
+    setKeyCooldown(providerName, outcome.value.failedId, now + cooldownMs, failureStatus === "billing" || quotaExhausted, failedKey);
     sweepExpiredOnWrite(now);
   }
   if ("exhaustedCount" in outcome.value) {
@@ -972,8 +971,10 @@ export function rotateKeyOn429(
   attemptedKey?: string,
   attemptedSelection?: ProviderApiKeySelection,
   quotaResetAt?: number,
+  quotaExhausted?: boolean,
 ): OcxProviderConfig | null {
-  return rotateKeyAfterFailure(config, providerName, 429, retryAfterHeader, now, attemptedKey, attemptedSelection, quotaResetAt);
+  return rotateKeyAfterFailure(config, providerName, 429, retryAfterHeader, now, attemptedKey, attemptedSelection, quotaResetAt,
+    undefined, quotaExhausted);
 }
 
 /**
@@ -998,6 +999,8 @@ interface RotateProviderTransportOptions {
   retryAfter?: string | null;
   /** Epoch ms from `parseQuotaResetAt`, when the upstream dated the reset in its body. */
   quotaResetAt?: number;
+  /** The 429 body proved the key's quota or credit spent, so a quota-only Combo may leave the pool. */
+  quotaExhausted?: boolean;
   now?: number;
   attemptedKey?: string;
   attemptedSelection?: ProviderApiKeySelection;
@@ -1024,6 +1027,7 @@ export function rotateProviderTransportOn429(
     options.attemptedKey,
     options.attemptedSelection ?? routedProvider._apiKeyAttempt,
     options.quotaResetAt,
+    options.quotaExhausted,
   );
   if (!rotated) return null;
   return applyRotatedTransport(providerName, routedProvider, rotated, options.promptCacheKey);

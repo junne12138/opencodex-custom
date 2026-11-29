@@ -4,6 +4,7 @@ import { loadConfig } from "../config";
 import { readRuntimePort } from "../config/process-state";
 import { directLocalHttpFetch } from "../server/direct-local-http";
 import { configuredAdminToken } from "./admin-secrets";
+import { PROXY_STOP_EXIT_GRACE_MS } from "./shutdown-budget";
 
 export function isProcessAlive(pid: number): boolean {
   try {
@@ -179,8 +180,7 @@ function refusalFallbackMessage(code: string | null): string {
         + "stopping the manager from inside it would end the process before native Codex is "
         + "restored.";
     case "service_state_unknown":
-      return "The running proxy refused to stop: the service manager state could not be read, "
-        + "so it cannot tell whether a wrapper would respawn it.";
+      return "The running proxy refused to stop: the Windows service or process state could not be verified.";
     default:
       return "The running proxy refused to stop and sent no reason.";
   }
@@ -207,8 +207,7 @@ export function refusalNextStep(code: string | null): string {
         + "again is not the missing step. Run `ocx service status` to see whether the service "
         + "is still registered.";
     case "service_state_unknown":
-      return "Run `ocx service status` to see the query error, repair the service manager "
-        + "access, then retry.";
+      return "Check the reported stop reason and run `ocx service status` to inspect service registration.";
     default:
       return "Run `ocx service status` to inspect the service state.";
   }
@@ -350,9 +349,9 @@ async function stopProxyGracefullyDetailed(
 
 function drainDeadlineMs(): number {
   try {
-    return (loadConfig().shutdownTimeoutMs ?? 5000) + 3000;
+    return Math.max(0, loadConfig().shutdownTimeoutMs ?? 5000) + PROXY_STOP_EXIT_GRACE_MS;
   } catch {
-    return 8000;
+    return 5000 + PROXY_STOP_EXIT_GRACE_MS;
   }
 }
 
@@ -421,6 +420,7 @@ async function waitForStoppedPort(
       // Only the process we just stopped — never kill a newly started twin proxy.
       killOcxHolders: mayKill && !!(stoppedPid && stoppedPid > 0),
       onlyKillPids: mayKill && stoppedPid && stoppedPid > 0 ? [stoppedPid] : [],
+      ...(io.forceKill ? { killFn: io.forceKill } : io.mayTerminate ? { killFn: (pid: number) => killProxy(pid, io.mayTerminate) } : {}),
     });
   } catch {
     /* best-effort — callers that need a hard guarantee reclaim again before bind */

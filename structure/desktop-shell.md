@@ -137,6 +137,16 @@ window, closes the usage popup if it is open, and loads the dashboard if a hidde
 it. This is separate from the single-instance callback, which handles a second process notifying
 the existing one.
 
+The macOS tray's **Hide Dock icon** checkbox is a local desktop preference. The
+`desktop/src-tauri/src/dock.rs` marker in the desktop app configuration directory
+is loaded before AppKit launches and updated before the live preference changes.
+When the preference is enabled, showing the dashboard keeps the app in accessory
+mode while the window can still take focus. A failed tray installation restores
+Dock access when startup shows the dashboard. The shell reads the current
+dashboard visibility, preference, and tray verdict in the same main-thread
+turn that applies both native policies. The preference and its tray item are
+macOS-only and do not depend on the proxy.
+
 The host window also answers whether the dashboard is visible at all. Windows WebView2 is reported
 to keep `document.visibilityState === "visible"` while the Tauri window sits hidden in the tray
 (tauri issues #10592 and #6864; macOS WKWebView does flip it, measured), so a hidden dashboard went
@@ -207,7 +217,7 @@ commands. Tray and page installation share one atomic claim before taking `Pendi
 a failed download or drain restores that pending signed update and reenables retry. The
 page returns through the startup sequence's resolved dashboard URL, independently of the
 one-time initial navigation claim. The loopback dashboard has no updater IPC permission.
-Install/download failures with a known version show a manual-download hint and that version's GitHub release link; navigation errors do not.
+Install errors identify the failed stage. Only a package download request failure with a known version shows the manual-download hint and release link. Signature, runtime and installer diagnostics use bounded messages on the page. The native log retains the detailed error.
 
 The window may navigate to the `tauri://` scheme, to the loopback endpoint the sequence resolved,
 and on Windows to `tauri.localhost`, which is where the pinned Tauri serves the app itself because

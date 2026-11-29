@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createDevinAdapter, mapDevinToolCallStartForTests, mapOcxMessagesToDevin, mapOcxToolsToDevin, resolveWireModelUidForTests } from "../../src/adapters/devin";
 import { buildGetChatMessageRequestForTests, sanitizeTextForCognitionForTests, sanitizeToolDescriptionForCognitionForTests, streamChatEvents, type ChatHistoryItem } from "../../src/adapters/devin/cloud-direct/chat";
 import { DEVIN_MODEL_CONTEXT_WINDOWS, DEVIN_STATIC_MODELS, collapseDevinModelUid } from "../../src/adapters/devin/live-models";
-import { parseCatalogBuffer } from "../../src/adapters/devin/cloud-direct/catalog";
+import { parseCatalogBuffer, type CacheEntry, type ModelCatalogEntry } from "../../src/adapters/devin/cloud-direct/catalog";
 import { encodeMessage, encodeString, encodeVarintField, frameConnectStream, iterFields } from "../../src/adapters/devin/cloud-direct/wire";
 import { encodeDevinSignature } from "../../src/adapters/devin/reasoning-signature";
 import { parseRequest } from "../../src/responses/parser";
@@ -466,6 +466,179 @@ describe("devin adapter", () => {
     expect(clean.includes(Buffer.from("run sed -n '5,10p' file.ts verbatim", "utf8"))).toBe(true);
   });
 
+  test("rewrites the Claude Code system prompt sentences Cognition refuses (#8558)", () => {
+    // Three whole sentences from Claude Code's system prompt. Each alone was
+    // refused live; the rewritten forms were accepted.
+    const agentSdk = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+    expect(sanitizeTextForCognitionForTests(agentSdk))
+      .toBe("You are a Claude agent, built on Anthropic's Claude Agent Toolkit.");
+
+    const officialCli = "You are Claude Code, Anthropic's official CLI for Claude.";
+    expect(sanitizeTextForCognitionForTests(officialCli))
+      .toBe("You are Claude Code, a CLI for Claude built by Anthropic.");
+    expect(sanitizeTextForCognitionForTests(officialCli.toLowerCase()))
+      .toContain("a CLI for Claude built by Anthropic");
+
+    const dualUse = "Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.";
+    expect(sanitizeTextForCognitionForTests(dualUse))
+      .toBe("Dual-purpose security tools (C2 frameworks, credential testing, exploit development) need clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.");
+
+    const surfaces = "Claude Code is available as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).";
+    expect(sanitizeTextForCognitionForTests(surfaces))
+      .toBe("Claude Code ships as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).");
+
+    // Lowercase, a missing comma and a doubled space were all still refused,
+    // so they must be rewritten too.
+    expect(sanitizeTextForCognitionForTests(agentSdk.toLowerCase())).toContain("Claude Agent Toolkit");
+    expect(sanitizeTextForCognitionForTests("You are a Claude agent built on Anthropic's Claude Agent SDK."))
+      .toContain("Claude Agent Toolkit");
+    expect(sanitizeTextForCognitionForTests(dualUse.replace("tools (C2", "tools  (C2"))).toContain("Dual-purpose security tools");
+    expect(sanitizeTextForCognitionForTests(surfaces.toUpperCase())).toContain("Claude Code ships as a CLI");
+
+    // Embedded in a longer prompt: surrounding text survives.
+    const prompt = `Intro line.\n${agentSdk}\n\nIMPORTANT: ${dualUse}\n - ${surfaces}\nOutro line.`;
+    const rewritten = sanitizeTextForCognitionForTests(prompt);
+    expect(rewritten).not.toMatch(/Claude Agent SDK/);
+    expect(rewritten).not.toMatch(/Dual-use security tools/);
+    expect(rewritten).not.toMatch(/Claude Code is available as a CLI/);
+    expect(rewritten.startsWith("Intro line.\n")).toBe(true);
+    expect(rewritten.endsWith("\nOutro line.")).toBe(true);
+
+    // Sub-phrases passed live, so they must stay untouched.
+    for (const benign of ["Claude Agent SDK", "credential testing", "VS Code, JetBrains", "Claude Code is available"]) {
+      expect(sanitizeTextForCognitionForTests(benign)).toBe(benign);
+    }
+  });
+
+  test("the Claude Code system-prompt rewrites reach the Cognition wire (#8558)", () => {
+    // Claude Code sends its system prompt through buildGetChatMessageRequest's
+    // #2 instruction surface — the same path the Codex escalation sentence
+    // takes above. These three whole sentences were each refused live with
+    // permission_denied, every sub-phrase passed, and the same account served
+    // Codex turns, so the trigger is the sentence rather than the account.
+    const sentences = [
+      "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+      "Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.",
+      "Claude Code is available as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).",
+    ];
+    const rewrites = [
+      "You are a Claude agent, built on Anthropic's Claude Agent Toolkit.",
+      "Dual-purpose security tools (C2 frameworks, credential testing, exploit development) need clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.",
+      "Claude Code ships as a CLI in the terminal, desktop app (Mac/Windows), web app (claude.ai/code), and IDE extensions (VS Code, JetBrains).",
+    ];
+    // Meaning-preserving: the authorization and safety intent survives.
+    expect(rewrites[1]).toContain("clear authorization context");
+    expect(rewrites[1]).toContain("defensive use cases");
+
+    const systemPrompt = `Intro line.\n${sentences[0]}\n\n${sentences[1]}\n\n${sentences[2]}\nOutro line.`;
+    const expectedSystemPrompt = `Intro line.\n${rewrites[0]}\n\n${rewrites[1]}\n\n${rewrites[2]}\nOutro line.`;
+
+    // The same literal sentences sit in every data position the sanitizer
+    // must not touch: user text, replayed history and thinking, tool-call
+    // arguments, and a tool result quoting file bytes.
+    const userText = `Please quote this verbatim: ${sentences.join(" ")}`;
+    const historyText = `earlier: ${sentences[2]}`;
+    const thinking = `I reasoned about: ${sentences[0]}`;
+    const args = JSON.stringify({ patch: `${sentences[0]}\n${sentences[1]}\n${sentences[2]}` });
+    const toolResult = `bytes on disk: ${sentences.join(" ")}`;
+
+    const messages: ChatHistoryItem[] = [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userText },
+      {
+        role: "assistant",
+        content: historyText,
+        thinking,
+        tool_calls: [{ id: "c1", name: "apply_patch", arguments: args }],
+      },
+      { role: "tool", tool_call_id: "c1", content: toolResult },
+      { role: "user", content: "hello" },
+    ];
+    const base = {
+      apiKey: "k",
+      modelUid: "swe-2",
+      cascadeId: "c",
+      sessionId: "s",
+      requestId: 1n,
+      triggerId: "t",
+      tools: [{ name: "benign", description: "A benign description.", parameters: { type: "object" } }],
+    };
+
+    const withSystem = buildGetChatMessageRequestForTests({ ...base, messages });
+    const withoutSystem = buildGetChatMessageRequestForTests({ ...base, messages: messages.slice(1) });
+
+    // #2 — the instruction surface the Claude Code prompt actually travels on
+    // — comes out fully rewritten, with the surrounding text intact.
+    const systemBytes = [...iterFields(withSystem)].find((field) => field.num === 2)?.value as Buffer;
+    expect(systemBytes).toEqual(Buffer.from(expectedSystemPrompt, "utf8"));
+    for (const sentence of sentences) {
+      expect(systemBytes.includes(Buffer.from(sentence, "utf8"))).toBe(false);
+    }
+
+    const promptBodies = (request: Buffer): Buffer[] =>
+      [...iterFields(request)].filter((field) => field.num === 3).map((field) => field.value as Buffer);
+    const sanitizedBodies = promptBodies(withSystem);
+    const plainBodies = promptBodies(withoutSystem);
+    expect(sanitizedBodies.length).toBe(4);
+    expect(plainBodies.length).toBe(4);
+
+    // Byte-for-byte: removing #2 leaves every #3 body identical, so the
+    // rewrite cannot have reached message content, thinking, tool-call
+    // arguments, or tool results. Each prompt mints a fresh random message id
+    // (field #1), so the comparison re-serializes every other field verbatim.
+    const dataBytesOf = (body: Buffer): Buffer => {
+      const parts: Buffer[] = [];
+      for (const field of iterFields(body)) {
+        if (field.num === 1) continue; // per-request uuid, not derived from text
+        if (field.wire === 2) parts.push(encodeMessage(field.num, field.value as Buffer));
+        else if (field.wire === 0) parts.push(encodeVarintField(field.num, field.value as bigint));
+        else throw new Error(`unexpected writable field #${field.num}`);
+      }
+      return Buffer.concat(parts);
+    };
+    sanitizedBodies.forEach((body, index) => {
+      expect(dataBytesOf(body).equals(dataBytesOf(plainBodies[index] as Buffer))).toBe(true);
+    });
+
+    // And those unchanged bodies still carry the literal bytes verbatim.
+    const data = Buffer.concat(sanitizedBodies);
+    expect(data.includes(Buffer.from(userText, "utf8"))).toBe(true);
+    expect(data.includes(Buffer.from(historyText, "utf8"))).toBe(true);
+    expect(data.includes(Buffer.from(thinking, "utf8"))).toBe(true);
+    expect(data.includes(Buffer.from(args, "utf8"))).toBe(true);
+    expect(data.includes(Buffer.from(toolResult, "utf8"))).toBe(true);
+    for (const rewrite of rewrites) {
+      expect(data.includes(Buffer.from(rewrite, "utf8"))).toBe(false);
+    }
+  });
+
+  test("the Claude Code rewrites cover tool descriptions but never tool arguments (#8558)", () => {
+    // The #8558 sentences live in the system prompt, but tool descriptions are
+    // the other instruction surface the sanitizer owns, so they must be
+    // rewritten too — while the identical bytes inside tool-call arguments
+    // stay literal.
+    const sentence = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+    const rewrite = "You are a Claude agent, built on Anthropic's Claude Agent Toolkit.";
+    const args = JSON.stringify({ note: sentence });
+    const request = buildGetChatMessageRequestForTests({
+      apiKey: "k",
+      modelUid: "swe-2",
+      cascadeId: "c",
+      sessionId: "s",
+      requestId: 1n,
+      triggerId: "t",
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "ok", tool_calls: [{ id: "c1", name: "note", arguments: args }] },
+      ],
+      tools: [{ name: "note", description: sentence, parameters: { type: "object" } }],
+    });
+    const toolBytes = [...iterFields(request)].find((field) => field.num === 10)?.value as Buffer;
+    expect(toolBytes.includes(Buffer.from(sentence, "utf8"))).toBe(false);
+    expect(toolBytes.includes(Buffer.from(rewrite, "utf8"))).toBe(true);
+    expect(request.includes(Buffer.from(args, "utf8"))).toBe(true);
+  });
+
   test("the catalog parser reads the per-account context window", () => {
     // ClientModelConfig #18 is the max input tokens, and it is the only
     // first-party context-window figure Cognition exposes: the Devin CLI and
@@ -534,7 +707,7 @@ describe("devin adapter", () => {
     expect(DEVIN_MODEL_CONTEXT_WINDOWS["claude-haiku-5-5"]).toBe(1_000_000);
     expect(DEVIN_MODEL_CONTEXT_WINDOWS["grok-4-5"]).toBe(500_000);
     expect(DEVIN_MODEL_CONTEXT_WINDOWS["gpt-5-6-sol"]).toBe(1_000_000);
-    expect(DEVIN_MODEL_CONTEXT_WINDOWS["swe-2"]).toBe(262_000);
+    expect(DEVIN_MODEL_CONTEXT_WINDOWS["swe-2"]).toBe(850_000);
     // Every statically advertised model needs one, or the picker reports 128k.
     for (const model of DEVIN_STATIC_MODELS) {
       expect(DEVIN_MODEL_CONTEXT_WINDOWS[model]).toBeGreaterThan(0);
@@ -708,6 +881,72 @@ describe("SWE-2 wire effort selection", () => {
     for (const model of ["claude-opus-5-medium", "gpt-5-6-sol-high", "swe-1-7-high", "swe-20-high"]) {
       expect(await resolveWireModelUidForTests(model, "unused", "unused", "max", null)).toBe(model);
     }
+  });
+});
+
+describe("SWE-2.1 wire effort selection without a catalog", () => {
+  // SWE-2.1 has five lanes where SWE-2 has three, so the degraded path must not
+  // borrow SWE-2's table, and must never invent a lane the catalog lacks
+  // (`swe-2-1-none`) or turn a top request down to the default.
+  test.each(["low", "medium", "high", "xhigh", "max"])("an explicit %s effort names that SWE-2.1 lane", async (effort) => {
+    for (const model of ["swe-2-1", "swe-2.1", "swe-2-1-low", "swe-2-1-high", "swe-2-1-max"]) {
+      expect(await resolveWireModelUidForTests(model, "unused", "unused", effort, null)).toBe(`swe-2-1-${effort}`);
+    }
+  });
+
+  test.each([
+    ["none", "low"], ["off", "low"], ["minimal", "low"], ["ultra", "max"], ["XHIGH", "xhigh"],
+  ])("maps %s to the SWE-2.1 %s lane", async (effort, expected) => {
+    expect(await resolveWireModelUidForTests("swe-2-1", "unused", "unused", effort, null)).toBe(`swe-2-1-${expected}`);
+  });
+
+  test("no effort keeps an explicit lane and gives the bare family its Medium default", async () => {
+    expect(await resolveWireModelUidForTests("swe-2-1", "unused", "unused", undefined, null)).toBe("swe-2-1-medium");
+    expect(await resolveWireModelUidForTests("swe-2-1-xhigh", "unused", "unused", undefined, null)).toBe("swe-2-1-xhigh");
+    expect(await resolveWireModelUidForTests("swe-2-1-high", "unused", "unused", "future-effort", null)).toBe("swe-2-1-high");
+  });
+
+  // Ultrafast is a `-lightning` suffix on the lane, never `-fast`, and the bare
+  // `swe-2-1-lightning` row is the Low lane. Appending an effort after it
+  // (`swe-2-1-lightning-medium`) names nothing in the catalog.
+  test.each([
+    ["swe-2-1", "fast", "swe-2-1-medium-lightning"],
+    ["swe-2-1-high", "fast", "swe-2-1-high-lightning"],
+    ["swe-2-1-lightning", undefined, "swe-2-1-low-lightning"],
+    ["swe-2-1-lightning", "max", "swe-2-1-max-lightning"],
+    ["swe-2-1-high-lightning", undefined, "swe-2-1-high-lightning"],
+    ["swe-2-1-high-lightning", "low", "swe-2-1-low-lightning"],
+    ["swe-2-1-xhigh-lightning", "fast", "swe-2-1-xhigh-lightning"],
+    ["swe-2", "fast", "swe-2-high-lightning"],
+    ["swe-2-max-lightning", "medium", "swe-2-medium-lightning"],
+  ])("%s at %s resolves to the Ultrafast lane %s", async (model, effort, expected) => {
+    expect(await resolveWireModelUidForTests(model, "unused", "unused", effort, null)).toBe(expected);
+  });
+
+  test("a catalog without family metadata still sends the bare family to Medium, not its Low row", async () => {
+    const uids = ["swe-2-1", "swe-2-1-low", "swe-2-1-medium", "swe-2-1-high", "swe-2-1-xhigh", "swe-2-1-max"];
+    const catalog: CacheEntry = {
+      byUid: new Map(uids.map((modelUid) => [modelUid, { modelUid, disabled: false } as ModelCatalogEntry])),
+      fetchedAt: Date.now(), apiKey: "unused", host: "unused",
+    };
+    expect(await resolveWireModelUidForTests("swe-2-1", "unused", "unused", undefined, catalog)).toBe("swe-2-1-medium");
+    expect(await resolveWireModelUidForTests("swe-2-1", "unused", "unused", "xhigh", catalog)).toBe("swe-2-1-xhigh");
+  });
+
+  test("a metadata-free catalog missing the Medium row still names Medium instead of quietly running Low", async () => {
+    const catalog: CacheEntry = {
+      byUid: new Map(["swe-2-1", "swe-2-1-high"].map((modelUid) => [modelUid, { modelUid, disabled: false } as ModelCatalogEntry])),
+      fetchedAt: Date.now(), apiKey: "unused", host: "unused",
+    };
+    expect(await resolveWireModelUidForTests("swe-2-1", "unused", "unused", undefined, catalog)).toBe("swe-2-1-medium");
+  });
+
+  test("a metadata-free catalog listing a bare swe-2 row keeps it: only SWE-2.1's bare row is a measured non-default lane", async () => {
+    const catalog: CacheEntry = {
+      byUid: new Map([["swe-2", { modelUid: "swe-2", disabled: false } as ModelCatalogEntry]]),
+      fetchedAt: Date.now(), apiKey: "unused", host: "unused",
+    };
+    expect(await resolveWireModelUidForTests("swe-2", "unused", "unused", undefined, catalog)).toBe("swe-2");
   });
 });
 

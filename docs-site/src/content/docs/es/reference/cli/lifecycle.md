@@ -46,9 +46,24 @@ ocx start --socks5-off
 
 ### `ocx stop [--json] [--deadline-ms <ms>]`
 
-Un Child de Remote Link sin supervisor que recibe una señal de apagado restaura Codex nativo y Grok administrado antes de liberar su listener, comprobando de nuevo la conexión atendida antes de cada escritura. La supervisión de servicio o Desktop, la propiedad de otra instancia, los traspasos de reinicio o reciclaje y los recibos pendientes de parada del padre conservan las integraciones. Durante el apagado se rechaza un reinicio vinculado con `409 runtime_stopping`. Una terminación forzada puede omitir los manejadores de señales; sigue siendo necesaria la restauración del `ocx stop` del padre. Para volver a enrutar Codex por el Home, inicia primero el Child con `ocx start`, o `ocx service start` si está instalado como servicio, y después ejecuta `ocx sync --restart-codex`. Iniciar por sí solo no restablece el enrutamiento. Sincronizar con el Child detenido también lo restablece, pero apuntaría a un listener que no está ejecutándose: inicia primero el Child.
+Si un proceso hermano sirve un Remote Link guardado, `ocx stop` verifica la instancia y la titularidad del Link y detiene solo ese proceso. El enrutamiento compartido se conserva.
 
-Detiene el proxy en ejecución por su PID, elimina el archivo PID y restaura Codex nativo cuando el entorno es independiente. Si hay un servicio administrado, `ocx stop` lo detiene primero para impedir que vuelva a iniciar el proxy.
+En Windows x64, si WMI no devuelve el propietario de un proceso auxiliar del servicio que coincide con la instalación, OpenCodex puede verificar la cuenta de Windows y la hora de creación mediante un identificador del proceso en ejecución. Si no se puede confirmar el propietario, el proceso sigue en ejecución. Si el error menciona el registro en el Programador de tareas, consúltalo con `ocx service status`.
+
+Un Child de Remote Link sin supervisor que recibe una señal de apagado restaura Codex nativo y Grok administrado antes de liberar su listener, comprobando de nuevo la conexión atendida antes de cada escritura. La supervisión de servicio o Desktop, la propiedad de otra instancia y los traspasos de reinicio o reciclaje conservan las integraciones. El Child aplaza la restauración de Codex nativo y Grok solo cuando una parada activa y verificada del padre es titular del recibo correspondiente. El Child completa la limpieza de archivos con la sincronización bloqueada antes de liberar el listener. Un recibo antiguo o ilegible, por sí solo, mantiene el listener abierto y conserva las pruebas de recuperación. Durante el apagado se rechaza un reinicio vinculado con `409 runtime_stopping`. Una terminación forzada puede omitir los manejadores de señales; sigue siendo necesaria la restauración del `ocx stop` del padre. Para volver a enrutar Codex por el Home, inicia primero el Child con `ocx start`, o `ocx service start` si está instalado como servicio, y después ejecuta `ocx sync --restart-codex`. Iniciar por sí solo no restablece el enrutamiento. Sincronizar con el Child detenido también lo restablece, pero apuntaría a un listener que no está ejecutándose: inicia primero el Child.
+
+Durante el apagado por señal sin supervisor, si se rechaza la limpieza de archivos o la restauración de Codex nativo o Grok, incluso por titularidad no verificable, el listener permanece abierto y la sincronización queda pausada; repara la configuración o la evidencia de titularidad indicada y vuelve a ejecutar `ocx stop`. Para salir del Home después de una parada rechazada, `ocx disconnect --recover-config --yes` completa la recuperación de la configuración y reinicia el Child retenido como OpenCodex independiente. Una parada o recuperación todavía en curso sigue rechazando el reinicio. Una parada explícita comprueba que el Child sigue atendiendo la conexión Link guardada y admite el bloqueo de parada. Después elimina las integraciones de archivos creadas por el Link antes de detener el proceso o el servicio. Si la conexión guardada no es válida, ha cambiado de titular o se rechaza la limpieza de archivos, repara la conexión o las pruebas de titularidad indicadas y vuelve a intentarlo. La parada también se rechaza antes de terminar el proceso si un registro de recuperación anterior impediría la restauración nativa. En una parada explícita con `ocx stop`, la restauración nativa se intenta después de que el Child haya terminado; un rechazo informa de la restauración incompleta y conserva las pruebas de recuperación, pero el listener ya está detenido.
+
+La orden debe guardar su recibo de recuperación antes de pedir al gestor del servicio o al proceso que se detenga. En Linux, la terminación directa requiere que el kernel admita pidfd. En macOS, la parada directa envía un solo SIGTERM. Si falla la parada directa, consulta el motivo en el terminal o supervisor del Child, corrige el problema indicado y vuelve a ejecutar `ocx stop`.
+
+Si un Child de Remote Link sigue ejecutando una versión sin el bloqueo de parada, como v2.100.4, la CLI actual rechaza detenerlo. Para conservar la conexión guardada con el Home:
+
+1. Cierra Codex, Grok y los demás clientes que usan el Child antes de liberar su puerto.
+2. Detén el entorno antiguo desde su supervisor original. Pulsa Ctrl+C en su terminal si está en primer plano, usa Stop y cierra la aplicación Desktop si lo supervisa, o ejecuta `ocx stop` desde la **instalación antigua** si es un servicio en segundo plano, incluido el Programador de tareas de Windows.
+3. Una vez detenido, ejecuta `ocx stop` desde la **instalación actual**, con el mismo `OPENCODEX_HOME` y los mismos directorios de los clientes. Así se completa la limpieza de las rutas de archivos y se conserva la conexión. Mantén cerrados los clientes y resuelve los errores de restauración antes de continuar. En Linux también funciona sin acceso al gestor de usuario de systemd si no existen la unidad instalada ni los registros de instalación del servicio y los endpoints locales conocidos están inactivos.
+4. Inicia el entorno actual con `ocx start`, con `ocx service start` si hay un servicio instalado o con la aplicación Desktop actualizada si esta lo administra. Una vez que el Child esté activo, ejecuta `ocx sync --restart-codex`.
+
+Un cliente nativo que no pueda demostrar si atiende una conexión Link o Hub rechaza la parada. Actualiza y reinicia los clientes nativos antiguos mediante su supervisor y vuelve a intentarlo. En un entorno independiente, el comando detiene el proxy en ejecución por su PID, elimina el archivo PID y restaura Codex nativo. Si hay un servicio administrado, `ocx stop` lo detiene primero para impedir que vuelva a iniciar el proxy.
 
 En un cliente conectado a un Hub, la parada conserva el enrutamiento de Codex, su catálogo y la
 configuración de Grok, incluso si se detiene correctamente mediante la API. Esos ajustes pertenecen
@@ -75,7 +90,10 @@ Los entornos antiguos o no verificados se rechazan antes de actuar. Actualiza o 
 mediante su supervisor y reinténtalo. Usa `ocx disconnect` solo si quieres liberar las integraciones
 de la conexión. Si el cliente ya está detenido, otra parada verifica que el gestor del servicio esté
 inactivo y que no haya listeners en los endpoints locales conocidos antes de devolver el resultado
-habitual de proceso ausente.
+habitual de proceso ausente. Para un Child de Link en Linux sin servicio instalado, se aplica la
+comprobación de ausencia descrita arriba. Con el puerto configurado en `0`, se comprueba el puerto concreto
+guardado en el registro del entorno. Sin ese endpoint registrado, se rechaza la parada porque
+no se puede demostrar que el entorno esté ausente.
 
 Mientras OpenCodex Desktop esté abierto, `ocx stop` no mantiene detenido el proxy: la aplicación lo trata como una salida inesperada y lo inicia de nuevo, en segundos si lo había iniciado ella o en aproximadamente un minuto si solo se había conectado a él. Usa **Stop proxy** en su bandeja, para un proxy iniciado por la aplicación, o **Quit** para mantenerlo detenido. Por esa misma razón, el botón **Stop** del dashboard rechaza la acción con `desktop_supervised` sin cambios cuando el proxy pertenece a la aplicación. En otros entornos, ejecuta `POST /api/stop`, salvo con el Programador de tareas de Windows: allí un contenedor puede reiniciar el proxy después de terminar la tarea. El dashboard responde `respawnable_service`, no cambia nada y pide ejecutar `ocx stop` desde fuera del proxy para verificar que no reaparezca antes de restaurar los ajustes del cliente.
 
@@ -89,13 +107,33 @@ Una salida proxy sola no confirma que la restauración compartida Codex / Grok t
 
 En Windows, `ocx stop` detiene una tarea registrada del Programador de tareas o un servicio nativo WinSW mediante una parada verificada. Primero finaliza la tarea y después solo los procesos envoltorios `wscript.exe` y `cmd.exe` que puede vincular a esta instalación (el lanzador o script de servicio de este directorio, una cadena de procesos padres que conduce al proxy o al servicio del Programador de tareas, y una hora de inicio registrada), y espera a que terminen. Solo entonces detiene el proxy de forma controlada. Después confirma que el puerto permanezca libre unos seis segundos y que ningún envoltorio se haya reiniciado, para impedir que un bucle de reinicio vuelva a iniciar el proxy tras una parada exitosa.
 
-Si no puede demostrarse que el servicio se detuvo, `ocx stop` no envía una solicitud de parada al proxy, deja intacta la configuración del cliente y falla. Con `--json`, el resumen conserva `outcome: "failed"` y `proxy: "unknown"`, y añade `serviceStopReason`:
+OpenCodex verifica que la tarea programada inicie esta instalación con tu cuenta de Windows
+y comprueba las cuentas de sus desencadenadores y de cada instancia en ejecución antes de detenerla. Una tarea deshabilitada
+de tu cuenta se considera inactiva si no tiene instancias en ejecución. Si hay una tarea en cola,
+OpenCodex no confirma la parada. Si la comprobación falla,
+revisa el lanzador, las cuentas de los desencadenadores y la cuenta de ejecución en el Programador
+de tareas. Finalizar sus instancias no repara el registro. Repara un registro que te pertenezca
+o contacta con su propietario o administrador. La parada rechaza nuevas acciones al vencer
+su límite de tiempo, cancela el proceso auxiliar de parada y conserva los cambios confirmados
+en el resultado, incluso si la verificación final sigue pendiente.
+Si se envía la autorización y el auxiliar no responde antes del plazo, la CLI indica
+que no pudo leer el estado del servicio (`state-unknown`) y marca la parada como fallida.
+
+OpenCodex solo finaliza directamente un envoltorio si comprueba que pertenece a tu cuenta.
+Ignora los envoltorios que pertenecen a otro usuario. Si no puede verificar el propietario
+de un envoltorio que debe finalizar, detenlo desde la sesión de su propietario con el
+Administrador de tareas y vuelve a intentarlo.
+Si OpenCodex no puede confirmar que un envoltorio terminó porque no dispone de un identificador
+de objeto de proceso (handle), como puede ocurrir en ARM64, compruébalo en el Administrador de tareas desde la sesión
+de su propietario, detenlo si sigue en ejecución y vuelve a intentarlo.
+
+Si no puede demostrarse que el servicio se detuvo, `ocx stop` no envía una solicitud de parada al proxy ni continúa con la restauración nativa compartida. En un Child de Remote Link, el prevuelo puede haber eliminado ya las integraciones de archivos propiedad del Link y pausado la sincronización; repara la parada del servicio y vuelve a ejecutar `ocx stop`. El comando falla. Con `--json`, el resumen conserva `outcome: "failed"` y `proxy: "unknown"`, y añade `serviceStopReason`:
 
 | `serviceStopReason` | Significado | Qué hacer |
 |---|---|---|
 | `access-denied` | Se denegó la finalización de la tarea o de un envoltorio, normalmente por detener una tarea elevada desde una terminal sin elevar | Ejecuta `ocx stop` desde una terminal elevada |
 | `unbound-wrapper` | No se pudo vincular al servicio un envoltorio que ejecuta el script de servicio de este directorio, por ejemplo uno iniciado manualmente | Finaliza ese `wscript.exe`/`cmd.exe` y vuelve a intentarlo |
-| `evidence-unreadable` | No se pudo leer el estado del servicio o proceso, o confirmar que el puerto está libre | Comprueba `ocx service status` y vuelve a intentarlo |
+| `evidence-unreadable` | No se pudo verificar la tarea, el envoltorio o el estado del servicio, o confirmar que el puerto está libre | Sigue las indicaciones del mensaje de parada o consulta `ocx service status` y vuelve a intentarlo |
 | `unverified-budget` | El tiempo restante no permitía verificar la parada, por lo que no se cambió nada | Vuelve a intentarlo desde una terminal |
 
 Si otro programa escucha en el puerto después de que terminen los procesos de esta instalación, la parada sigue siendo exitosa y `--json` informa `portHeldByForeign: true`. Ambos campos son adicionales y no existe ningún valor nuevo de `outcome`. `serviceStopReason` se omite cuando no hay nada que informar; `portHeldByForeign` aparece (`true` o `false`) siempre que se haya comprobado el puerto y se omite en caso contrario.
@@ -259,6 +297,16 @@ Los proxies antiguos sin `/readyz` se consideran `unreachable` y no se aceptan c
 
 En un Child de Remote Link, la disponibilidad también incluye el enlace. Si no puede transportar solicitudes, `/readyz` devuelve `503` con `status: "pending"` y `link: {state: "unavailable", reason}`; `ocx ready --wait` sigue esperando a que se recupere. Un enlace operativo añade `link: {state: "available"}` a la respuesta `200`. En un Child, `/healthz` sigue indicando únicamente que el proceso responde. Los motivos se enumeran en [Remote Link](/es/guides/remote-link/#link-status).
 
+Si al iniciar el proxy aparece un mensaje que indica que falta el directorio de Codex, abre Codex una vez o configura `CODEX_HOME` para que apunte al directorio que Codex ya ha inicializado. Después ejecuta `ocx sync`. Si la sincronización se completa, se restablece el enrutamiento, pero `failed` sigue reflejando el fallo al iniciar el proceso actual. Reinicia el proxy y ejecuta `ocx ready` para comprobar el nuevo proceso.
+
+Para un servicio instalado con la CLI, usa los valores registrados de `CODEX_HOME` y `OPENCODEX_HOME`. Si la definición antigua del servicio omite estas rutas, ejecuta `ocx service repair` una vez con esos valores. Inicializa el directorio de Codex si hace falta, ejecuta `ocx sync` y reinicia el servicio. Si la aplicación de escritorio gestiona el proxy, reinícialo desde la aplicación.
+
+Para trasladar el servicio de la CLI a otro directorio de Codex existente, ejecuta `ocx service uninstall` con la configuración original. Si el servicio se elimina pero falla la restauración de Codex nativo, corrige el error indicado y ejecuta `ocx restore` con esa misma configuración.
+
+Si en Windows la restauración falla y deja un registro de limpieza pendiente, ejecuta `ocx stop` desde la instalación responsable con los directorios originales antes de cambiarlos. Mientras exista ese registro, `ocx update` rechazará el reemplazo del paquete.
+
+Una vez completadas la desinstalación y la restauración, conserva `OPENCODEX_HOME`, selecciona el nuevo `CODEX_HOME` y ejecuta `ocx service install` con el backend y las opciones originales. Con los nuevos valores, ejecuta `ocx sync` y comprueba el resultado con `ocx ready`. Si el inicio ha fallado, sigue los pasos de recuperación anteriores.
+
 ### `ocx resolve [--json]`
 
 Resolver los hechos de entorno de ejecución que un shell necesita sin volver a implementarlos: la configuración de inicio, el puerto efectivo y el veredicto de vivacidad verificado de identidad. `--json` emite un documento versionado (`schema: "ocx-resolve/1"`) con `cliVersion`, `configHome`, `port` (`effective`, `configured` y `source`), y `liveness` (`status`, `pid`, `port`, `source`, más `version`, `role` y `hostname` cuando el proxy en vivo los informa). Cuando un proxy está activo, el documento también lleva `versionSkew` - la misma superficie de comparación `ocx status` y `ocx doctor` - con `cliVersion`, `proxyVersion`, `skewed`, `relation` de `match`, `cli-newer`, `proxy-newer`, `incomparable` o `unknown`, y el `warning` orientado al operador. Los shells leen `relation` en lugar de reformular la advertencia; el escritorio usa `proxy-newer` para evitar que una toma de control disminuya el oyente. Liveness tiene tres respuestas: `live`, `absent-proven` (cada punto final registrado y configurado rechazó o respondió definitivamente no opencodex), y desconocido: una sonda agotada o un oyente que no responde a `/healthz` sale con 1 en lugar de leerse como ausente, por lo que solo `absent-proven` puede autorizar el inicio de un nuevo entorno de ejecución. El puerto es el puerto del oyente en vivo cuando un proxy responde, de lo contrario, el puerto configurado (por defecto 10100). El código de salida 0 lleva un veredicto digno de confianza; el código de salida 1 significa que el CLI no se pudo resolver, incluido un `config.json` inválido, que nunca se repara aquí, y la persona que llama debe negarse a adivinar; cualquier argumento desconocido sale con 64. Discovery utiliza el mismo presupuesto de sondeo seguro para la propiedad que `ocx start`, porque una respuesta falsa de "no escuchar nada" es cómo suceden los proxies duplicados. El verbo es de solo lectura y omite la función de restauración automática previa. Un tiempo de espera sí se resuelve: cuando `hostname` es una de las direcciones no loopback de esta máquina (una IP de Tailscale o de la LAN) y la propia conexión agota el tiempo, como hace Windows con una dirección local sin listener, resolve intenta un bind exclusivo en esa dirección y puerto. Solo un bind que funciona cuenta como ausencia; un puerto ya en uso sigue siendo desconocido. Con `--json`, la salida 1 también imprime un documento, `{"schema":"ocx-resolve/1","ok":false,"reason":…,"error":…}`, donde `reason` es `config_unreadable`, `config_invalid`, `discovery_failed` o `liveness_unknown` y `error` repite el mensaje de stderr; no tiene campos de vivacidad ni de puerto.
@@ -397,12 +445,22 @@ ocx catalog pull https://proxy.example.com/v1/catalog \
   --auth-env OPENCODEX_CATALOG_AUTH_TOKEN
 ```
 
-El valor se envía como un token de portador, pero nunca se acepta como un valor de argv. Las redirecciones son rechazadas, por lo que la autorización no puede cruzar orígenes. Las escrituras de catálogo y caché utilizan el bloqueo de catálogo Codex compartido y el escritor atómico. Una recuperación, validación, adquisición de bloqueos, escritura de catálogo o reconstrucción de caché fallida conserva los últimos archivos buenos conocidos. Si los bytes del catálogo son idénticos, la operación no cambia nada: conserva los mtimes y no modifica los procesos. `--restart-codex`, `--restart-app-server-only` y el alias `--restart-desktop-app` en desuso significan lo mismo aquí que en `ocx sync` y `ocx sync-cache`, y se aplican solo después de una escritura real.
+El valor se envía como token Bearer, pero no se acepta como argumento en argv. El comando
+rechaza las redirecciones para que la autorización no se envíe a otro origen. Las escrituras
+del catálogo y de la caché usan el bloqueo compartido del catálogo de Codex y el mecanismo
+de escritura atómica. Si falla la descarga, la validación, la adquisición del bloqueo o la
+escritura del catálogo o de la caché, se conservan los últimos archivos válidos.
+`--restart-codex`, `--restart-app-server-only` y el alias en desuso `--restart-desktop-app`
+seleccionan los mismos procesos que en `ocx sync` y `ocx sync-cache`. Al usar `ocx catalog pull`,
+solo se aplican si se escribe el catálogo.
 
 La URL debe nombrar `/v1/catalog` en la raíz del host. Este comando no admite un proxy inverso que sirva el punto final bajo un prefijo de ruta.
 
-El comando descarga el catálogo completo y compara bytes localmente en lugar de emitir un `ETag` /
-`If-None-Match` Solicitud condicional. Los bytes idénticos se tratan como un no-op completo, por lo que Codex casa cuyo catálogo es correcto, pero cuya `models_cache.json` falta o es rancio no reparado por este comando; usar `ocx sync-cache` Por eso.
+El comando descarga el catálogo completo y compara sus bytes localmente en vez de enviar una
+solicitud condicional con `ETag` / `If-None-Match`. Si los bytes del catálogo coinciden, el
+archivo se conserva sin cambios. El comando sí repara `models_cache.json` si falta o está
+desactualizado. En ese caso, el resultado puede indicar `status: "unchanged"` junto con
+`cacheSynced: true`. Si ambos archivos ya coinciden, mantienen sus fechas de modificación.
 
 `--json` emite un sobre estable en stdout. `schemaVersion`, `ok`, `status`, `catalogWritten`, `cacheSynced` y `codexRestarted` están siempre presentes. `codexRestarted` todavía significa solo servidores de aplicaciones. `desktopAppRestarted` está presente solo cuando se solicitó un reinicio del escritorio, y es `true` solo cuando se inició el relanzamiento; un traspaso no es un éxito. `status` es `updated`, `unchanged`, o `failed`. Un tirón exitoso agrega `modelCount`; un fallo agrega `code`, que es el campo en el que se ramifica un script:
 
@@ -634,7 +692,7 @@ ocx codex-shim uninstall
 Después de desinstalar Unix, elimine la línea de origen del archivo de inicio de shell y reinicie el shell o elimine la entrada de bin privado de su PATH. La desinstalación elimina el envoltorio, el archivo de entorno de shell y el estado propios; deja intacto el lanzador del administrador de paquetes. Se libera una shim Unix más antigua en el lugar utilizando sus datos de restauración registrados.
 
 :::note[Entorno del token en Windows]
-Windows CMD y las shims PowerShell recientemente generadas restauran el número de la persona que llama `OPENCODEX_API_AUTH_TOKEN` Después de la ejecución. Codex y sus procesos secundarios aún pueden heredar el token.
+Los shims nuevos de CMD y PowerShell en Windows restauran al terminar el valor de `OPENCODEX_API_AUTH_TOKEN` que tenía el proceso que los llamó. Codex y sus procesos secundarios aún pueden heredar el token.
 
 Después de actualizar OpenCodex, vuelva a crear una shim Windows existente con `ocx codex-shim uninstall` seguido por `ocx codex-shim install` para obtener este comportamiento. Una actualización ordinaria no reescribe una shim Windows saludable.
 :::
@@ -649,7 +707,7 @@ Uso `ocx service` para un proxy de fondo siempre activo (recomendado). Uso `ocx 
 
 En un enlace que no es de loopback, el proveedor inyectado lleva `env_key = "OPENCODEX_API_AUTH_TOKEN"`. Esa línea indica a Codex qué variable leer; no la crea. Codex se niega a iniciar una solicitud cuando falta la variable (`Missing environment variable: OPENCODEX_API_AUTH_TOKEN`), y el proxy nunca se alcanza. El valor vive en `$OPENCODEX_HOME/service-api-token`; el proceso de lanzamiento debe suministrarlo en el entorno de Codex.
 
-Utilice la shim mantenida instalada por `ocx codex-shim install`. Cuando el contexto de lanzamiento resuelve esta shim, lee el archivo de token creado por OpenCodex y suministra la variable a Codex. Los lanzamientos de escritorio, cron y servicio deben usar una ruta PATH o un trazado de lanzamiento que seleccione la shim; la instalación no configura esos entornos automáticamente. Los propios procesos hijo de Codex aún pueden heredar el token.
+Utilice la shim mantenida instalada por `ocx codex-shim install`. Cuando el contexto de lanzamiento resuelve esta shim, lee el archivo de token creado por OpenCodex y suministra la variable a Codex. Los lanzamientos de escritorio, cron y servicio deben usar una ruta PATH o un trazado de lanzamiento que seleccione la shim; la instalación no configura esos entornos automáticamente. Codex Desktop y otros lanzadores gráficos que ejecutan su propio binario `codex` directamente omiten una shim CLI saludable y fallan con `Missing environment variable: OPENCODEX_API_AUTH_TOKEN` en modo Hub salvo que el entorno de la aplicación reciba la variable desde `$OPENCODEX_HOME/service-api-token` o la máquina se conecte mediante [Remote Link](/es/guides/remote-link/) (cuyo relé loopback local adjunta la clave sin `env_key`; `--desktop-authless` es inerte en un cliente conectado). `ocx connect`, `ocx connect status` y `ocx doctor` informan de esta limitación sin imprimir ningún token. Los propios procesos hijo de Codex aún pueden heredar el token.
 
 No exporte este token portador desde un archivo de inicio de shell ni lo copie en `config.toml`. El archivo `service-api-token` contiene el token sin procesar, no las asignaciones `NAME=value`, por lo que no se puede usar directamente como un systemd `EnvironmentFile=`.
 
@@ -696,6 +754,23 @@ La aplicación orquestada sale con 0 cuando el resultado está verificado o ya e
 
 Las instalaciones independientes compiladas, incluido el paquete de escritorio MSI Windows, se actualizan a través de **Buscar actualizaciones...** en OpenCodex Desktop, con `ocx update --desktop` en una instalación de Desktop para Windows (que verifica el MSI publicado con la clave del actualizador de la aplicación, lo instala sin interfaz y reinicia el proxy que sigue sirviendo la versión anterior; consulta la guía de la aplicación de escritorio), o reinstalando el binario independiente desde [GitHub Lanzamientos](https://github.com/lidge-jun/opencodex/releases). `ocx system update check` reporta `installer: "standalone"`, `canUpdate: false` y `reason: "standalone_install"` con esa guía. `ocx update` sin `--desktop` sale sin éxito con la misma pista; no ejecuta una actualización de gestor de paquetes para el ejecutable compilado. Una comprobación de fuente genuina todavía reporta `installer: "source"` y `reason: "source_checkout"`.
 
+Si el host ya usa un actualizador externo, por ejemplo un temporizador de systemd
+que despliega y activa versiones del código fuente en `/opt/opencodex/releases/`,
+configura `OCX_MANAGED_RELEASE=1` en el entorno del servicio del proxy e inicia
+el proxy con el lanzador `ocx` de Node de la versión activa. Por ejemplo, configura
+el servicio para ejecutar `node /opt/opencodex/current/bin/ocx.mjs start` y haz que
+el actualizador reinicie el servicio después de cambiar el enlace `current`. El
+lanzador obtiene este ajuste antes de iniciar Bun. El archivo `.env` del proyecto
+no puede activar este modo. El administrador del host proporciona el actualizador y sus directorios
+de versiones. El nombre del directorio por sí solo no activa este modo y la
+variable de entorno no instala ni programa un actualizador.
+
+El panel y `ocx system update check` pueden comparar la versión instalada con el
+canal de npm seleccionado. Si la consulta se completa, se obtienen
+`installer: "source"`, `canUpdate: false` y `reason: "managed_release"`, sin
+una sugerencia de ejecutar `git pull`. Si npm no devuelve la última versión, se
+obtiene `reason: "latest_unavailable"` y el panel permite reintentar la consulta.
+
 #### Actualización de Desktop para Windows sin interfaz
 
 ```bash
@@ -740,6 +815,8 @@ Cuando OpenCodex se instala a través de mise, este comando sale sin éxito ante
 En Linux, un servicio en segundo plano cuyo lanzador registrado es el lanzador de paquetes de mise (`<tool>/latest/node_modules/.bin/ocx`, no es una mise shim) sigue `mise upgrade` por sí mismo: dentro de unos diez segundos de la nueva versión se establece, drena las solicitudes activas y se reinicia en ella, y se recupera de la misma manera si mise poda más tarde la versión que estaba ejecutando. En macOS, para un servicio instalado a través de una shim de mise, y para un proxy en primer plano, reinicie el servidor después de actualizar (en macOS, `ocx service repair` primero).
 
 Auto-actualización opencodex de npm. Las instalaciones estables usan `@latest`; las instalaciones de vista previa permanecen en `@preview` a menos que pase `--tag latest|preview`. Detecta una comprobación de origen y le dice que `git pull && bun install` en su lugar, y es una opción prohibida si ya está en la versión más reciente para esa etiqueta. Antes de detener cualquier cosa, las instalaciones npm ejecutan una propiedad de caché Unix limitada y una verificación de acceso. Los enlaces simbólicos anidados se verifican con `lstat` pero no se siguen; Windows omite explícitamente esta comprobación de solo Unix. Un error se aborta mientras la bandeja y el proxy siguen ejecutándose. Un proxy en ejecución se detiene antes de reemplazar los archivos; un servicio instalado se reconstruye y se inicia automáticamente, mientras que una instalación en primer plano imprime `ocx start` como el siguiente paso. Los registros de actualización del panel de control redactan las rutas de perfil/caché y los valores UID/GID antes de que persistan. Cuando la dirección IP literal de un oyente detenido deja caer el dial de vitalidad en lugar de rechazarlo (por ejemplo, en una red Tailscale), el actualizador intenta brevemente vincular esa misma dirección y puerto. Un enlace exitoso confirma la ausencia en ese instante; un enlace fallido o una sonda de nombre de host no concluyente aún impide la actualización.
+
+Las versiones preliminares se llaman `X.Y.Z-preview.<date>` o `X.Y.Z-preview.<date>.<attempt>`, por ejemplo `2.100.6-preview.20261119.1`; el intento numera las publicaciones de esa fecha. En el canal preview, las versiones preliminares se ordenan por versión base, luego por fecha y luego por intento, y una versión sin intento cuenta como intento 0. En ambos canales, una versión estable solo se ofrece a una instalación preliminar cuando su versión base es superior a la de la preliminar, y el canal estable nunca ofrece una versión preliminar. Estas reglas rigen las comprobaciones de actualización, las notificaciones y la oferta de actualización del panel. `ocx update` instala la versión a la que apunta la etiqueta seleccionada siempre que difiera de la instalada, así que `ocx update --tag latest` en una instalación preliminar pasa a la versión estable actual aunque su versión base no sea superior.
 
 En Windows, las instalaciones predeterminadas de Scoop `nodejs` y `nodejs-lts` `npm` se pueden usar desde el directorio de inicio del usuario cuando su unión `current` permanece dentro del directorio de la aplicación Node; también se admite el directorio `bin` persistente predeterminado. Ejecutando dentro de esa instalación (incluyendo su directorio de versiones resueltas o persistentes `bin`), las entradas de directorio de versiones `npm`, `NO_JUNCTION` de project-local y las raíces Scoop personalizadas debajo de la casa permanecen excluidas.
 

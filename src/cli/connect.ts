@@ -23,6 +23,7 @@ import { ClientSyncExpectationError } from "../client/sync-expectation";
 import { SYNC_EXPECTATION_MISMATCH_EXIT } from "./sync-expectation";
 import { reapOrphanTunnel } from "../client/link-tunnel";
 import { readServiceApiTokenState } from "../lib/service-secrets";
+import { readHubCredential, type HubCredentialOwner } from "../client/hub-session";
 import type { ClientLifecycleLockDeps } from "../client/lifecycle-lock";
 import { recoverOrphanedTokens, type OrphanTokenRecoveryDeps } from "../client/orphan-token-recovery";
 import { linkKnownHostsPath } from "../link/paths";
@@ -47,9 +48,12 @@ import {
   type RuntimeApiDeps,
 } from "./runtime-api";
 import {
+  hubCodexDesktopReadinessLine,
   inspectCodexShimForConnect,
   type CodexConnectShimReadiness,
 } from "./codex-shim-readiness";
+
+export { hubCodexDesktopReadinessLine } from "./codex-shim-readiness";
 
 export interface ClientCommandDeps extends RuntimeApiDeps {
   lifecycleLockDeps?: ClientLifecycleLockDeps;
@@ -114,6 +118,13 @@ function takeExpectLink(args: string[]): string | undefined {
   return found;
 }
 
+/** Describes the local credential file without probing the lease at the Hub. */
+function managementCredentialState(owner: HubCredentialOwner): "session" | "missing" | "unsafe" {
+  const state = readHubCredential(owner);
+  if (state.kind === "present") return "session";
+  return state.kind === "unsafe" ? "unsafe" : "missing";
+}
+
 export type ClientConnectionStatus = {
   state: "disconnected" | "connected" | "invalid" | "mismatched";
   reason?: string;
@@ -131,6 +142,8 @@ export type ClientConnectionStatus = {
   catalog: "present" | "missing" | "unsafe";
   token: "owned" | "missing" | "changed" | "unsafe";
   rotation: "clean" | "orphan-cleaned" | "recovery-required" | "unsafe";
+  /** The stored hub management credential the loopback relay stamps; its expiry is the hub's. */
+  managementCredential?: "session" | "missing" | "unsafe";
   /**
    * Whether the selected local Codex CLI can actually launch against this connection (#4207).
    *
@@ -268,6 +281,8 @@ export function collectClientConnectionStatus(
     catalog,
     token,
     rotation,
+    // Account and usage reads use a paired session independently of the inference token.
+    ...(state.value.transport === "link" ? {} : { managementCredential: managementCredentialState(state.value) }),
     readiness: readiness.kind,
     ...(readiness.kind === "ready" ? {} : { readinessReason: readiness.reason }),
   };
@@ -414,7 +429,14 @@ export function clientConnectionStatusLines(status: ClientConnectionStatus): str
     `Clients: ${status.selectedClients?.join(", ")}`,
     `Token file: ${status.token}`,
     `Key rotation: ${status.rotation}`,
+    ...(status.managementCredential
+      ? [`Management credential: ${status.managementCredential}${status.managementCredential !== "session"
+        ? " (run 'ocx connect rotate' with a fresh pairing code)" : ""}`]
+      : []),
     `Catalog: ${status.catalog}${status.catalogAgeSeconds !== undefined ? ` (${status.catalogAgeSeconds}s old)` : ""}`,
+    ...(hubCodexDesktopReadinessLine(status.selectedClients, status.transport)
+      ? [hubCodexDesktopReadinessLine(status.selectedClients, status.transport)!]
+      : []),
   ];
 }
 
@@ -493,6 +515,8 @@ async function runHubConnect(argv: string[], deps: ClientCommandDeps): Promise<v
   const report = connectCompletionReport(connection, connection.selectedClients, readiness);
   for (const line of report.lines) console.log(line);
   printCodexShimReadiness(connection.selectedClients);
+  const desktopNote = hubCodexDesktopReadinessLine(connection.selectedClients, connection.transport ?? "hub");
+  if (desktopNote) console.log(desktopNote);
   if (report.failure) throw new Error(report.failure);
 }
 
@@ -545,6 +569,8 @@ async function runLinkConnect(argv: string[], deps: ClientCommandDeps): Promise<
   const report = connectCompletionReport(connection, connection.selectedClients, readiness);
   for (const line of report.lines) console.log(line);
   printCodexShimReadiness(connection.selectedClients);
+  const desktopNote = hubCodexDesktopReadinessLine(connection.selectedClients, connection.transport ?? "hub");
+  if (desktopNote) console.log(desktopNote);
   if (report.failure) throw new Error(report.failure);
 }
 

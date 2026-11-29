@@ -24,11 +24,13 @@ passthrough, including native WebSocket output, retain their existing stop behav
 | `hostname?` | `string` | `"127.0.0.1"` | Bind address. A non-loopback bind requires a configured client key in `config.apiKeys` or a shared data token, resolved from `OPENCODEX_API_AUTH_TOKEN`, then `OCX_API_TOKEN_FILE`, then the installed owner-only `service-api-token`. See [Remote access](#remote-access). |
 | `proxy?` | `string` | — | Outbound HTTP(S) or SOCKS5 proxy URL (`socks5://host:port`), `${ENV_VAR}`, or `"auto"`. HTTP URLs apply to `HTTP_PROXY` / `HTTPS_PROXY` when those are unset. SOCKS5 URLs use OpenCodex's real SOCKS5 transport and are also exposed through `ALL_PROXY` (`ocx start --socks5`); inherited `HTTP(S)_PROXY` is cleared in this process. Loopback stays in `NO_PROXY`. `"auto"` reads Windows WinINET or macOS static HTTP/HTTPS settings once at startup. Inherited HTTP(S) proxy variables skip discovery; on macOS, inherited `ALL_PROXY`/`all_proxy` also skips it. Windows keeps separate `http=` and `https=` entries; a bare `ProxyServer` applies to both. macOS translates IP literals, `*`, and a valid `*.<domain>` glob to Bun's `.<domain>` bypass. That glob also bypasses the bare apex `<domain>`. The exact link-local ranges `169.254/16`, `169.254.0.0/16`, and `fe80::/10` are omitted with a diagnostic: link-local IP literals use the proxy. Other CIDRs, globs, and simple-host exceptions refuse discovery without changing the proxy environment. Disabled, malformed, PAC/WPAD, SOCKS-only, and live changes are not followed. Restart after changing system settings. |
 | `noProxy?` | `string \| string[]` | — | Hosts that bypass `proxy`, merged with inherited `NO_PROXY` and loopback entries. A string may use comma-separated `NO_PROXY` syntax or `${ENV_VAR}`. |
-| `emptyCompletionRetry?` | `boolean` | `false` | Opt in to one identical Responses retry when a turn has no text or tool call, including a stream that ends before a terminal event and a Vertex AI `MALFORMED_FUNCTION_CALL` failure that arrives before any output. The retry may be billable. `OCX_EMPTY_COMPLETION_RETRY=0` disables it without changing config; combo and routed-compaction turns remain excluded. |
+| `emptyCompletionRetry?` | `boolean` | `false` | Opt in to one identical Responses retry when a turn has no text or tool call, including a stream that ends before a terminal event and a Vertex AI `MALFORMED_FUNCTION_CALL` failure that arrives before any output. The same opt-in covers clean empty Chat completions with hosted search before its search limit and before any output has streamed, preserving gathered search results and failing with `empty_completion_retry_failed` after one unsuccessful retry. After the search limit, empty Chat completions use the existing forced-answer recovery instead, independently of this setting. The retry may be billable. `OCX_EMPTY_COMPLETION_RETRY=0` disables it without changing config; combo and routed-compaction turns remain excluded. |
 | `dropCodexSafetyBuffering?` | `boolean` | `false` | Remove optional client-facing hints from canonical Codex Responses passthrough: the two `x-codex-safety-buffering-enabled` / `x-codex-safety-buffering-faster-model` response headers, `response.metadata` events whose metadata type is `safety_buffering`, and top-level `safety_buffering` fields. Other headers, response data, policy refusals and failures are preserved. This does not disable provider safety enforcement or upstream buffering. Native `codex.response.metadata.headers` WebSocket metadata and `/responses/compact` are outside this filter. |
 | `stallTimeoutSec?` | `number` | `300` (public) / disabled (local) | Seconds without meaningful upstream progress (Responses and native Chat) before the stream is cut. Unset, a **local** upstream (loopback, private, or a `.local`/`.lan` name) defaults to disabled and a public upstream to 300 s; a positive value applies to both (minimum 1 s); `0` disables the silence watchdog everywhere. Native Responses passthrough streams (an `openai-responses` provider, or the native ChatGPT route relayed to a streaming client) are cut only when you set a positive value explicitly; when the field is unset, they behave as they did before this budget covered them, except that a public body chosen by `retryOnReset` reset selection is still guarded by the 300 s default, and a stall there ends with `upstream_reset`, or with `web_search_bridge_failed` when the provider has the web-search bridge enabled and that body is the bridge's first leg. On those streams the budget measures byte silence: any bytes from the provider, including SSE comments, count as activity. Web-search continuation legs are bounded only by an explicit positive value; when the field is unset they have no stall guard, even after a guarded first leg. Native steering and injection WebSocket chains are not, because between responses they wait for the client. A stall there ends the stream with `response.failed` and code `upstream_stall_timeout`. Disabled leaves a silent-but-healthy local model connected (keep-alives still flow). Canonical ChatGPT Responses folded from SSE into non-streaming JSON retain a separate 15-minute whole-turn ceiling even when the silence watchdog is disabled. Pending `/v1/responses/compact` body reads share this budget but default to 300 s even for a local upstream — the route buffers the complete body while holding an active-turn lease — and an explicit value, including `0`, still wins. |
 | `oauthOpenBrowser?` | `boolean` | `true` | Whether a login may open a browser on the machine running the proxy. Absent and `true` both open, so an existing install is unchanged; only an explicit `false` declines. Decline when you need the authorization link in a different browser profile, or when the dashboard is not on the proxy's machine — the login still starts and the URL is still returned and displayed. `POST /api/oauth/login` and `POST /api/codex-auth/login` accept a per-request `openBrowser` boolean that overrides this, and the dashboard exposes the same choice beside the login button. Both routes report the outcome as `browserLaunch`: `started`, `failed` (nothing could be opened; the dashboard says so), or `skipped`. Device-code flows never open a browser either way. |
+| `codexAuthMethod?` | `"auto" \| "device-only"` | `"auto"` | How ChatGPT/Codex pool account logins (`POST /api/codex-auth/login`: the dashboard's add and Re-authenticate actions and `ocx account login openai`) authorize. Absent and `"auto"` keep the existing behavior: a browser login with a localhost callback unless the caller asks for the device flow. `"device-only"` makes every such login use the device-code flow even when the caller did not ask for it, so a headless hub never starts a localhost callback login; the response then carries `authMethod: "device-only"`, and the dashboard and CLI say that the proxy requires it. Reauthentication keeps its same-account identity checks. Other providers' logins and the native main-account login are not affected. Restart the proxy to apply a change. If the file contains an invalid value, startup and `ocx config validate` warn that the proxy will use `"auto"`. |
 | `connectTimeoutMs?` | `number` | `200000` (public) / disabled (local) | Per-attempt deadline from dispatch until the upstream returns its first response header (DNS/TCP/TLS and the header wait); it ends before body generation and is unrelated to `stallTimeoutSec`, which governs the body stream. Unset, a **local** upstream (loopback, private, or a `.local`/`.lan` name) defaults to disabled and a public upstream to 200 s; a positive value applies to both; `0` (or any non-positive value) disables the header deadline everywhere. Disabled is what lets a local model spend minutes in prompt prefill on a large prompt without the first-header clock cutting a healthy turn. |
+| `search.timeoutMs?` | `number` | `200000` | Whole-request deadline in milliseconds for hosted `/v1/alpha/search`. A longer budget also allows the upstream to stay silent beyond 200 seconds, including over SOCKS5. |
 | `offlineResendWaitSec?` | `number` | off | Opt-in wait after the provider's name fails to resolve (DNS `ENOTFOUND` or `EAI_AGAIN`), for example while a laptop wakes or changes Wi-Fi. OpenCodex checks DNS once a second for the name the request resolves (the provider's, or the outbound proxy's when one carries the request) for up to this many seconds (maximum 300) and then resends the request once. Nothing reached the provider, so the resend cannot repeat its work, and it counts against the request's existing send budget. Only the first send of a `/v1/responses` request waits: a combo moves on to its next member instead, and a refused or unreachable connection, an IP-literal provider or proxy address, a failure on a later retry, a second DNS failure, an exhausted wait or a cancelled request returns the original error at once. Each DNS check is itself bounded by the wait and by client cancellation. Vertex AI and Antigravity (Google Cloud Code Assist), Kiro, Cursor, Zed, Command Code and MiMo Free own their transport and keep their own retry behavior; direct Google AI Studio uses the wait. Unset or `0` keeps today's immediate 502. |
 | `shutdownTimeoutMs?` | `number` | `5000` | Graceful drain deadline before active turns are aborted. |
 | `websockets?` | `boolean` | `false` | Advertise and admit the client-facing Responses WebSocket path. False keeps clients on HTTP/SSE; it does not disable an eligible canonical ChatGPT upstream WS optimization. Complete-input requests may reuse an upstream connection within the same selected credential, account, thread and turn; changed handshake policy or missing identity keeps requests on separate connections. This does not trim HTTP input or create previous-response IDs. |
@@ -87,7 +89,9 @@ The dashboard overview exposes two independent opt-ins: retain reasoning when sw
 
 This example retains reasoning `encrypted_content` on a known model switch within the same native ChatGPT destination and credential. Set `accountSwitch` to `true` only to opt into experimental cross-account forwarding. When both model and account change, both switches must be enabled. The policy applies to each actual native Combo target and pool retry; it does not grant retention to third-party or API-key destinations.
 
-Retention means that OpenCodex may forward the carried ciphertext. It cannot confirm that the upstream accepts or reuses that reasoning. A detected decrypt rejection still enters the existing bounded cleanup recovery, and the rejection memo takes precedence over either switch. Response and conversation references, foreign reasoning item ids, uploaded-file account restrictions and cache isolation continue using their own ownership rules. Native compaction blocks keep their existing cleanup behavior; direct native `/v1/responses/compact` sanitization is unchanged.
+Retention means that OpenCodex may forward the carried reasoning ciphertext. Upstream acceptance and reuse depend on the destination. A detected decrypt rejection still enters the existing bounded cleanup recovery, and the rejection memo takes precedence over either switch. Response and conversation references, foreign reasoning item IDs, uploaded-file account restrictions and cache isolation follow their own ownership rules.
+
+Native compaction items follow a separate rule on ordinary Responses turns. If OpenCodex detects a change in the serving model, provider, destination, adapter, or credential for the same replay conversation, it replaces the opaque compaction item with a note that the earlier summary is unavailable. This includes a model-only change on the same ChatGPT destination and credential, even with `modelSwitch` enabled. When the identity matches or the prior serving identity cannot be resolved, OpenCodex forwards opaque compaction items only to destinations whose capabilities permit native compaction replay, and only while no other request-wide cleanup applies. A remembered decrypt rejection and its recovery retry, an account-change cleanup that removes continuation state, and a compaction or hard-lock fallback to a destination outside the credential domain trigger the same replacement. If the item is forwarded, the destination determines what it can read from it.
 
 Use `GET /api/native-reasoning-retention` to read the resolved booleans and `PUT` with a partial boolean object to update them. `PUT` with JSON `null` restores both defaults. Invalid fields or unknown keys are rejected; a malformed file block disables retention with a warning. Dashboard/API changes apply to subsequent requests. Local `ocx config set/unset` edits require a restart to converge the running proxy.
 
@@ -316,6 +320,26 @@ transport rewrites the destination after credential selection. Per-request laten
 for those hosts, since each request pays a fresh TCP and TLS handshake; name only the hosts that
 need it.
 
+## TLS compatibility for specific upstream hosts
+
+Some upstream network paths reset connections when the TLS handshake offers a hybrid
+post-quantum key exchange. To try a classical-only key exchange for named hosts on the
+Responses and native Chat HTTP paths, set this environment variable before starting OpenCodex:
+
+```bash
+OCX_TLS_CLASSICAL_GROUPS_HOSTS="api.example.com" ocx start
+```
+
+The value is a comma-separated list of hostnames. Matching is case-insensitive and includes
+subdomains, ignoring a trailing DNS root dot; omit schemes, ports and paths. The option affects HTTPS requests to matching hosts
+only and preserves certificate verification. It removes the hybrid post-quantum group for
+those connections, so use it only for endpoints that need this compatibility workaround.
+Unset or empty means the runtime's default TLS behavior.
+
+A matching request using a `FetchSession` must supply its TLS settings on the request itself.
+Matching requests using custom provider transports or TLS profiles are refused because their
+connection security settings cannot be safely inspected. Other requests are unaffected.
+
 ## Remote access
 
 The default `127.0.0.1` bind is loopback-only. A non-loopback address such as `0.0.0.0` or a tailnet IP requires a data-admission credential for model requests: a configured client key in `config.apiKeys` or a shared data token. Management routes `/api/*` use the independent `OPENCODEX_ADMIN_AUTH_TOKEN` or generated admin token, including on loopback. A data credential does not grant management access; never give the admin token to a model client.
@@ -355,6 +379,9 @@ x-opencodex-api-key: your-secret-token
 | `/v1/messages` | accepted | accepted | accepted |
 | `/v1/messages/count_tokens` | accepted | accepted | accepted |
 | `/v1/models` | accepted | accepted | accepted |
+| `/v1/usage/windows` | accepted | accepted | not accepted |
+
+Usage windows require a configured key scoped to one provider and all of its models. See [Usage from a connected client](/guides/remote-hub/#usage-from-a-connected-client).
 
 Responses and Chat Completions accept a recognized data-plane credential in `x-opencodex-api-key` or, when that dedicated header is absent, empty or whitespace-only, in `Authorization: Bearer`. A nonempty dedicated header, after trimming whitespace, takes precedence even if invalid; a valid bearer does not rescue it. An unrelated bearer is not a proxy admission credential, and `x-api-key` is not accepted on these routes. Dashboard-generated `apiKeys` and the shared data token are compared in constant time; management credentials do not grant model admission.
 
@@ -709,19 +736,20 @@ Read recent detections with `ocx provider resets` or `GET /api/quota-resets`.
 ## API surfaces (`apiSurfaces`)
 
 Responses (`/v1/responses`) and Chat Completions (`/v1/chat/completions`) are always served.
-The Messages API (`/v1/messages` and `/v1/messages/count_tokens`) can be closed on its own.
+The Messages API (`/v1/messages` and `/v1/messages/count_tokens`) and the Gemini API each have their own switch.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `apiSurfaces.messages.enabled?` | `boolean` | inherit | `true` serves the Messages API, `false` refuses both routes with 403. Unset inherits `claudeCode.enabled`, so a Claude integration that is off also closes Messages. |
+| `apiSurfaces.gemini.enabled?` | `boolean` | `true` | `false` refuses Gemini discovery, model actions and Interactions with 403. This includes Gemini-compatible routes under both `/v1beta` and `/v1`. |
 
-A present but malformed value (a non-object `apiSurfaces` or `messages`, or a non-boolean
-`enabled`) closes the Messages API rather than falling back to the inherited value. Both
-routes always agree.
+A malformed `apiSurfaces` object closes both switchable APIs. A malformed surface entry or
+non-boolean `enabled` closes that API.
 
-The dashboard's API page shows one card per API with the setting's source (explicit,
-inherited from Claude settings, or invalid) and a toggle for Messages. Turning Messages off
-there writes `apiSurfaces.messages.enabled: false` **and** `claudeCode.enabled: false` in the
+The dashboard lists each API and its setting source under **Gateway endpoints**. The Gemini
+switch saves only `apiSurfaces.gemini.enabled`. Eligible requests use the independently
+configured [Antigravity passthrough](/reference/proxy-formats/#native-gemini-with-antigravity).
+Turning Messages off writes `apiSurfaces.messages.enabled: false` **and** `claudeCode.enabled: false` in the
 same save, so a proxy version older than this setting, which only reads `claudeCode.enabled`,
 keeps the endpoint closed after a downgrade. Turning it on writes only
 `apiSurfaces.messages.enabled: true`; an older version then still follows
@@ -767,7 +795,7 @@ These settings govern `/v1/messages`, `/v1/messages/count_tokens`, the `ocx clau
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `claudeCode.bodyStallSec?` | `number` | `90` | Native-passthrough body inactivity budget in seconds while a read is pending, not total duration. Minimum 1; exactly `0` disables. |
+| `claudeCode.bodyStallSec?` | `number` | `90` | Native-passthrough body inactivity budget in seconds while a read is pending. Incoming bytes refresh the streaming deadline even when the next SSE event is incomplete. Minimum 1. Exactly `0` disables. |
 | `claudeCode.bodyMaxBytes?` | `number` | `67108864` | Cumulative native-passthrough body cap for streamed and buffered responses. Exactly `0` disables. |
 | `claudeCode.compatibility?` | `"shadow" \| "enforce"` | unset | Optional compatibility admission for translated `/v1/messages` requests. `shadow` records unsupported features and continues; `enforce` returns an Anthropic-shaped 400 before inference. Native Anthropic passthrough remains unchanged. |
 | `claudeCode.authMode?` | `"proxy" \| "subscription"` | auto | How launch handles `ANTHROPIC_AUTH_TOKEN`. Auto detects auth each launch; an explicit value is never overridden. |
@@ -809,11 +837,15 @@ available for unfinished work within its existing authorization. Later user inpu
 including pauses, cancellations and changes of scope. A checkpoint grants no new permission.
 
 This is enabled by default and needs no setting. Original request text and canonical thread/replay
-history are preserved. Native OpenAI Responses passthrough, summarizer turns, context wrappers,
-images/files and assistant/tool items are unchanged. The framing applies to plaintext checkpoints
-beginning with Codex's summary prefix; decoded OpenCodex checkpoints retain their existing
-continuation guidance. Client-side summarizer turns using Codex's standard compaction prompt
-also bypass framing. Framing is a prompt instruction, so model behavior can vary.
+history are preserved. Native OpenAI Responses passthrough, context wrappers, images/files and
+assistant/tool items are unchanged. The framing applies to plaintext checkpoints beginning with
+Codex's summary prefix; decoded OpenCodex checkpoints retain their existing continuation guidance.
+A routed summary request (Codex `compaction_trigger`) gets the same historical framing as the
+ordinary request before it. After a decoded OpenCodex checkpoint, the Anthropic Messages route
+also repeats that request's continuation guidance, so the summary keeps the ordinary request's prompt-cache prefix; its
+appended summary prompt still tells the model to summarize and not continue. Client-side
+summarizer turns using Codex's standard compaction prompt bypass framing. Framing is a prompt
+instruction, so model behavior can vary.
 
 ## Compaction routing
 
@@ -1107,7 +1139,7 @@ interception.
 | --- | --- | --- | --- |
 | `provider?` | `string` | automatic OpenAI selection | Explicit custom API-key `openai-responses` provider for `/v1/images/generations` and `/v1/images/edits`. Registry-managed ids are rejected. |
 | `timeoutMs?` | `number` | `300000` | Whole-request timeout for one standalone Images request. |
-| `videoProvider?` | `string` | xAI | API-key provider that serves the in-turn `video_gen` bridge with its own `baseUrl` and key. `xai` stays pinned to `https://api.x.ai/v1`; other registry ids are rejected. See [Video Bridge](/guides/video-bridge/#choosing-the-video-provider). |
+| `videoProvider?` | `string` | xAI | API-key provider that serves the in-turn `video_gen` bridge with its own `baseUrl` and key, on the wire its `videoApi` names. `xai` stays pinned to `https://api.x.ai/v1`; other registry ids are rejected. It is also the destination of a public `/v1/videos` request whose `model` names no provider. See [Video Bridge](/guides/video-bridge/#choosing-the-video-provider). |
 
 Explicit selection fails closed when the provider is missing, disabled, incompatible, or lacks a
 usable key; it never falls back to another paid upstream. The endpoint must implement the OpenAI
